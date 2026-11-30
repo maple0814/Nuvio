@@ -29,7 +29,7 @@ namespace {
 UpdateStatus DownloadUpdate() noexcept {
     std::optional<Velopack::UpdateManager> manager;
     try {
-        manager.emplace(std::make_unique<Velopack::GithubSource>(WINDOCK_UPDATE_URL));
+        manager.emplace(std::make_unique<Velopack::HttpSource>(WINDOCK_UPDATE_URL));
     } catch (...) {
         return UpdateStatus::Unavailable;
     }

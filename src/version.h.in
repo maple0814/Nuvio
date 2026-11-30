@@ -5,4 +5,4 @@
 #define WINDOCK_VERSION_TEXT L"@PROJECT_VERSION@"
 #cmakedefine01 WINDOCK_PORTABLE
 #define WINDOCK_HAS_UPDATER @WINDOCK_HAS_UPDATER@
-#define WINDOCK_UPDATE_URL "https://github.com/@WINDOCK_UPDATE_REPOSITORY@"
+#define WINDOCK_UPDATE_URL "https://github.com/@WINDOCK_UPDATE_REPOSITORY@/releases/download/nuvio-updates/"

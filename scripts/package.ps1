@@ -58,12 +58,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Velopack packaging failed.' }
 & (Join-Path $PSScriptRoot 'build.ps1') -Preset portable | Out-Host
 Copy-Item -LiteralPath (Join-Path $root 'out/build/portable/Nuvio.exe') `
     -Destination (Join-Path $output 'Nuvio-win-x64-Portable.exe')
-Copy-Item -LiteralPath (Join-Path $output 'WinDockApp-win-x64-Setup.exe') `
-    -Destination (Join-Path $output 'Nuvio-win-x64-Setup.exe')
 Copy-Item -LiteralPath (Join-Path $output 'WinDockApp-win-x64.msi') `
     -Destination (Join-Path $output 'Nuvio-win-x64.msi')
 
-$files = @('Nuvio-win-x64-Setup.exe', 'Nuvio-win-x64.msi', 'Nuvio-win-x64-Portable.exe',
+$files = @('Nuvio-win-x64.msi', 'Nuvio-win-x64-Portable.exe',
     "WinDockApp-$version-win-x64-full.nupkg", 'releases.win-x64.json')
 $destination = Join-Path $root "out/releases/v$version"
 $null = New-Item -ItemType Directory -Path $destination -Force

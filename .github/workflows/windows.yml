@@ -46,7 +46,7 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: publish-${{ github.ref_name }}
+      group: publish-release
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,17 +56,53 @@ jobs:
           name: nuvio-win-x64
           path: release
       - name: Publish GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           (cd release && sha256sum --strict --check SHA256SUMS.txt)
+          version=${TAG#v}
+          update_tag=nuvio-updates
+          manifest=releases.win-x64.json
+          package="WinDockApp-$version-win-x64-full.nupkg"
+          downloads=(release/Nuvio-win-x64.msi release/Nuvio-win-x64-Portable.exe)
+
+          jq -e --arg version "$version" --arg package "$package" \
+            '.Assets | length == 1 and .[0].Version == $version and .[0].FileName == $package' \
+            "release/$manifest" >/dev/null
+
           if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
             if [[ "$draft" == false ]]; then
               exit 0
             fi
-            gh release upload "$TAG" release/* --clobber
+            gh release upload "$TAG" "${downloads[@]}" --clobber
           else
-            gh release create "$TAG" release/* --verify-tag --draft --title "Nuvio $TAG" --notes-file "docs/releases/$TAG.md"
+            gh release create "$TAG" "${downloads[@]}" --verify-tag --draft --title "Nuvio $TAG" --notes-file "docs/releases/$TAG.md"
+          fi
+
+          current_version=
+          if update_release=$(gh release view "$update_tag" --json assets,isDraft 2>/dev/null); then
+            update_draft=$(jq -r .isDraft <<< "$update_release")
+            if jq -e --arg manifest "$manifest" '.assets | any(.name == $manifest)' <<< "$update_release" >/dev/null; then
+              gh release download "$update_tag" --pattern "$manifest" --output current-updates.json
+              current_version=$(jq -er '.Assets[0].Version' current-updates.json)
+              if [[ "$(printf '%s\n' "$current_version" "$version" | sort -V | tail -n 1)" != "$version" ]]; then
+                echo "::error::The update channel already serves Nuvio $current_version."
+                exit 1
+              fi
+            fi
+          else
+            gh release create "$update_tag" --target "$(git rev-parse HEAD)" --draft --latest=false \
+              --title 'Nuvio 自动更新' --notes "供安装版自动更新使用。手动下载见 https://github.com/$GITHUB_REPOSITORY/releases/latest"
+            update_draft=true
+          fi
+
+          if [[ "$current_version" != "$version" ]]; then
+            gh release upload "$update_tag" "release/$package" --clobber
+            gh release upload "$update_tag" "release/$manifest" --clobber
+          fi
+          if [[ "$update_draft" == true ]]; then
+            gh release edit "$update_tag" --draft=false --latest=false
           fi
           gh release edit "$TAG" --draft=false --latest

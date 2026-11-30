@@ -12,17 +12,16 @@ Windows 11 上的轻量原生 Dock，优先打磨接近 macOS 的布局和动画
 
 ## 安装和更新
 
-Windows 11 x64 的稳定版在 [GitHub Releases](https://github.com/maple0814/Nuvio/releases) 提供下载。
+Windows 11 x64 的安装版、便携版和源码归档见 [最新版本](https://github.com/maple0814/Nuvio/releases/latest)。
 
 | 文件 | 用法 |
 | --- | --- |
 | `Nuvio-win-x64-Portable.exe` | 放在可写目录后双击运行。配置与固定项保存在旁边的 `WinDockData` 文件夹。更新时退出 Nuvio，再替换 EXE。 |
 | `Nuvio-win-x64.msi` | 双击打开 Windows Installer。默认按当前用户安装，也可选择为所有用户安装。 |
-| `Nuvio-win-x64-Setup.exe` | 双击安装到当前用户，无需管理员权限。 |
 
 - 从 WinDock 迁移时，先从托盘或 Dock 右键退出旧版，再运行新版安装包。安装版继续使用 `%LOCALAPPDATA%\WinDock` 中的设置和固定项。便携版放在原目录即可读取已有的 `WinDockData`。
 - 当前用户安装版启动时及运行中的每 24 小时从 GitHub 的 `maple0814/Nuvio` 仓库检查稳定版。后台下载完成后，退出并重新打开 Nuvio 即可应用。版本、手动检查入口和下载状态位于 **设置 → 帮助与关于**。
-- 发布文件未做 Authenticode 签名，Windows SmartScreen 可能提示。可用 `Get-FileHash .\Nuvio-win-x64.msi -Algorithm SHA256` 与同一 Release 中的 `SHA256SUMS.txt` 对比。
+- 发布文件未做 Authenticode 签名，Windows SmartScreen 可能提示。
 
 变更详情见 [0.3.1 发布说明](docs/releases/v0.3.1.md)。
 
