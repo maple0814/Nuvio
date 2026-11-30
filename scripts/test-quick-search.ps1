@@ -1,0 +1,726 @@
+﻿param([string]$Report = '', [switch]$IndexedFixture, [switch]$ClipboardFixture, [ValidateSet('release','debug')][string]$Preset = 'release')
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$exe = Join-Path $root "out\build\$Preset\Nuvio.exe"
+. (Join-Path $PSScriptRoot 'ui-test-common.ps1')
+if (!$Report) { $Report = Join-Path $root 'out\reports\quick-search\verification.json' }
+$profile = New-DockTestProfile $exe $Report
+$outputFolder = Split-Path -Parent ([IO.Path]::GetFullPath($Report))
+[void][IO.Directory]::CreateDirectory($outputFolder)
+$fixtureFolder = Join-Path $profile 'fixture'
+[void][IO.Directory]::CreateDirectory($fixtureFolder)
+
+Add-Type -AssemblyName System.Drawing
+if ($ClipboardFixture) { Add-Type -AssemblyName System.Windows.Forms }
+Add-Type -ReferencedAssemblies System.Drawing @'
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Drawing;
+using System.Drawing.Imaging;
+public static class QuickSearchProbe {
+    public delegate bool Enumerator(IntPtr window, IntPtr parameter);
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct GuiThreadInfo {
+        public uint Size, Flags;
+        public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public Rect CaretBounds;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Mouse { public int x, y; public uint data, flags, time; public UIntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct Key { public ushort vk, scan; public uint flags, time; public UIntPtr extra; }
+    [StructLayout(LayoutKind.Explicit)] struct Union { [FieldOffset(0)] public Mouse mouse; [FieldOffset(0)] public Key key; }
+    [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public Union data; }
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Enumerator callback, IntPtr parameter);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string text);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] public static extern IntPtr SendText(IntPtr window, uint message, IntPtr wparam, string text);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr ReadText(IntPtr window, uint message, IntPtr wparam, StringBuilder text);
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+    [DllImport("user32.dll", EntryPoint="SendMessageW")] static extern IntPtr SendRect(IntPtr window, uint message, IntPtr wparam, out Rect rect);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr window, int id);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr window, string name);
+    [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr process, uint flags);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern bool WritePrivateProfileString(string section, string key, string value, string file);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint GetPrivateProfileInt(string section, string key, int fallback, string file);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern int GetWindowRgn(IntPtr window, IntPtr region);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll")] static extern bool PtInRegion(IntPtr region, int x, int y);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr objectHandle);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr window, IntPtr rect, IntPtr region, uint flags);
+    public static IntPtr Find(int process, string cls) {
+        IntPtr result = IntPtr.Zero;
+        EnumWindows((window, ignored) => {
+            uint id; GetWindowThreadProcessId(window, out id);
+            var name = new StringBuilder(128); GetClassName(window, name, name.Capacity);
+            if (id == process && name.ToString() == cls) { result = window; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+    public static string Text(IntPtr window) { var value = new StringBuilder(4096); GetWindowText(window, value, value.Capacity); return value.ToString(); }
+    public static string EditText(IntPtr window) {
+        var value = new StringBuilder(SendMessage(window, 0x000e, IntPtr.Zero, IntPtr.Zero).ToInt32() + 1);
+        ReadText(window, 0x000d, new IntPtr(value.Capacity), value);
+        return value.ToString();
+    }
+    public static IntPtr FocusedWindow() {
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+        return GetGUIThreadInfo(0, ref info) ? info.Focus : IntPtr.Zero;
+    }
+    public static Rect ItemRect(IntPtr list, int index) {
+        Rect rect;
+        if (SendRect(list, 0x0198, new IntPtr(index), out rect).ToInt64() == -1) throw new Exception("Cannot get result bounds");
+        return rect;
+    }
+    public static IntPtr ItemPoint(IntPtr list, int index) {
+        Rect rect = ItemRect(list, index);
+        return PackPoint(new Point { X = rect.Left + 20, Y = (rect.Top + rect.Bottom) / 2 });
+    }
+    static IntPtr PackPoint(Point point) { return new IntPtr((point.X & 0xffff) | ((point.Y & 0xffff) << 16)); }
+    public static void ClickMenuItem(IntPtr menu, int index, int count) {
+        IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        Point cursor;
+        if (!GetCursorPos(out cursor)) throw new Exception("Cannot read cursor position");
+        try {
+            Rect rect;
+            if (!GetWindowRect(menu, out rect) || !SetCursorPos((rect.Left + rect.Right) / 2,
+                rect.Top + (rect.Bottom - rect.Top) * (2 * index + 1) / (2 * count)))
+                throw new Exception("Cannot position cursor over clipboard menu item");
+            var inputs = new[] {
+                new Input { type=0, data=new Union { mouse=new Mouse { flags=2 } } },
+                new Input { type=0, data=new Union { mouse=new Mouse { flags=4 } } }
+            };
+            if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) != inputs.Length) throw new Exception("Mouse click failed");
+        } finally {
+            SetCursorPos(cursor.X, cursor.Y);
+            if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous);
+        }
+    }
+    public static double WidthDip(IntPtr window) {
+        IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try { Rect rect; GetWindowRect(window, out rect); return (rect.Right-rect.Left)*96.0/GetDpiForWindow(window); }
+        finally { if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous); }
+    }
+    public static bool HasFloatingSearchShape(IntPtr window) {
+        IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        IntPtr region = CreateRectRgn(0, 0, 0, 0);
+        try {
+            Rect client;
+            GetClientRect(window, out client);
+            double scale = GetDpiForWindow(window) / 96.0;
+            int center = (int)Math.Round(24 * scale);
+            int lastButton = client.Right - (int)Math.Round(36 * scale);
+            int buttonGap = client.Right - (int)Math.Round(62 * scale);
+            return GetWindowRgn(window, region) == 3 &&
+                !PtInRegion(region, 0, center) && PtInRegion(region, client.Right / 2, center) &&
+                PtInRegion(region, lastButton, center) && !PtInRegion(region, buttonGap, center);
+        } finally {
+            DeleteObject(region);
+            if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous);
+        }
+    }
+    public static void Keys(params ushort[] keys) {
+        var inputs = new List<Input>();
+        foreach (var key in keys) inputs.Add(new Input { type=1, data=new Union { key=new Key { vk=key } } });
+        for (int i=keys.Length-1;i>=0;i--) inputs.Add(new Input { type=1, data=new Union { key=new Key { vk=keys[i], flags=2 } } });
+        if (SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf(typeof(Input))) != inputs.Count) throw new Exception("SendInput failed");
+    }
+    public static void Capture(IntPtr window, string file) {
+        IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            Rect rect; GetWindowRect(window, out rect);
+            using (var bitmap = new Bitmap(rect.Right-rect.Left, rect.Bottom-rect.Top)) {
+                using (var graphics = Graphics.FromImage(bitmap)) {
+                    IntPtr dc = graphics.GetHdc();
+                    try { if (!PrintWindow(window, dc, 2)) throw new Exception("PrintWindow failed"); }
+                    finally { graphics.ReleaseHdc(dc); }
+                }
+                bitmap.Save(file, ImageFormat.Png);
+            }
+        } finally { if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous); }
+    }
+    public static void CloseWindows(uint process) {
+        EnumWindows((window, ignored) => { uint id; GetWindowThreadProcessId(window, out id); if (id == process) PostMessage(window, 0x10, IntPtr.Zero, IntPtr.Zero); return true; }, IntPtr.Zero);
+    }
+}
+'@
+
+$checks = [Collections.Generic.List[string]]::new()
+$resourceSamples = [Collections.Generic.List[object]]::new()
+$process = $null
+$main = [IntPtr]::Zero
+$fixtureProcess = [uint32]0
+$config = Join-Path $profile 'prototype.ini'
+function Assert($condition, [string]$description) {
+    if (!$condition) { throw $description }
+    $checks.Add($description)
+}
+function Send($window, [uint32]$message, [long]$wparam = 0, [long]$lparam = 0) {
+    [QuickSearchProbe]::SendMessage($window, $message, [IntPtr]$wparam, [IntPtr]$lparam)
+}
+function Click($window, [int]$id) { [void](Send ([QuickSearchProbe]::GetDlgItem($window,$id)) 0xf5) }
+function Invoke-ClipboardMenu($list, [int]$row, [int]$command) {
+    $point = [QuickSearchProbe]::ItemPoint($list,$row)
+    [void][QuickSearchProbe]::PostMessage($list,0x0204,[IntPtr]2,$point)
+    [void][QuickSearchProbe]::PostMessage($list,0x0205,[IntPtr]::Zero,$point)
+    $menu = Wait-Window '#32768'
+    [QuickSearchProbe]::ClickMenuItem($menu,$command,3)
+    Wait-DockTestState { ![QuickSearchProbe]::IsWindow($menu) -or ![QuickSearchProbe]::IsWindowVisible($menu) } 'Clipboard context menu did not close.'
+}
+function Capture-SearchTheme($window, [string]$name, [bool]$dark) {
+    $path = Join-Path $outputFolder $name
+    $matches = $false
+    foreach ($attempt in 1..5) {
+        [void][QuickSearchProbe]::RedrawWindow($window,[IntPtr]::Zero,[IntPtr]::Zero,0x181)
+        [QuickSearchProbe]::Capture($window, $path)
+        $image = [Drawing.Bitmap]::new($path)
+        try {
+            $pixel = $image.GetPixel([int]($image.Width * 0.44), [int](24 * [QuickSearchProbe]::GetDpiForWindow($window) / 96.0))
+            $matches = if ($dark) { $pixel.R -lt 100 } else { $pixel.R -gt 225 }
+        } finally { $image.Dispose() }
+        if ($matches) { break }
+        Start-Sleep -Milliseconds 30
+    }
+    Assert $matches "$name search surface uses the expected theme"
+}
+function Wait-Window([string]$class, [int]$timeout = 5000) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $found = [QuickSearchProbe]::Find($process.Id, $class)
+        if ($found -ne [IntPtr]::Zero -and ($class -notin 'WinDock.Settings','#32768' -or [QuickSearchProbe]::IsWindowVisible($found))) { return $found }
+        Start-Sleep -Milliseconds 20
+    } while ($clock.ElapsedMilliseconds -lt $timeout)
+    throw "Window did not open: $class"
+}
+function Wait-Closed($window) {
+    foreach ($attempt in 1..100) { if (![QuickSearchProbe]::IsWindow($window)) { return }; Start-Sleep -Milliseconds 20 }
+    throw 'Search window did not close.'
+}
+function Open-Search([uint16[]]$keys = @(0x11,0x12,0x20)) {
+    [QuickSearchProbe]::Keys($keys)
+    $window = Wait-Window 'WinDock.QuickSearch'
+    try {
+        Wait-DockTestState {
+            [QuickSearchProbe]::GetForegroundWindow() -eq $window -and
+                [QuickSearchProbe]::GetProp($window,'WinDock.SearchMatchUs') -ne [IntPtr]::Zero
+        } 'Search appeared but did not become ready in the foreground.'
+        return $window
+    } catch {
+        if ([QuickSearchProbe]::IsWindow($window)) { [QuickSearchProbe]::Capture($window,(Join-Path $outputFolder 'focus-failure.png')) }
+        Write-Host "Search=$window foreground=$([QuickSearchProbe]::GetForegroundWindow()) last check=$($checks | Select-Object -Last 1)"
+        throw
+    }
+}
+function Set-Query($window, [string]$query) {
+    [void][QuickSearchProbe]::SendText([QuickSearchProbe]::GetDlgItem($window,101),0x000c,[IntPtr]::Zero,$query)
+}
+function Assert-FixtureLaunch([string]$Description) {
+    Wait-DockTestState { [QuickSearchProbe]::FindWindow('WinDock.TestFixture',$token) -ne [IntPtr]::Zero } $Description
+    $fixture = [QuickSearchProbe]::FindWindow('WinDock.TestFixture',$token)
+    [void][QuickSearchProbe]::GetWindowThreadProcessId($fixture,[ref]$script:fixtureProcess)
+    $launched = [Diagnostics.Process]::GetProcessById($script:fixtureProcess)
+    try {
+        Assert ($script:fixtureProcess -ne 0) $Description
+        [QuickSearchProbe]::CloseWindows($script:fixtureProcess)
+        if (!$launched.WaitForExit(5000)) { throw "Search fixture did not exit: $script:fixtureProcess" }
+        $script:fixtureProcess = [uint32]0
+    } finally { $launched.Dispose() }
+}
+function Start-Dock {
+    $script:process = Start-DockTestProcess $exe $profile
+    $script:main = Wait-Window 'WinDock.VisualPrototype'
+}
+function Stop-Dock {
+    if ($process -and !$process.HasExited) {
+        [void][QuickSearchProbe]::PostMessage($main,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)
+        if (!$process.WaitForExit(5000)) { throw 'Test instance did not exit cleanly.' }
+    }
+}
+function Sample-Resources([string]$stage) {
+    $process.Refresh()
+    $before = $process.TotalProcessorTime.TotalMilliseconds
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Milliseconds 500
+    $process.Refresh()
+    $resourceSamples.Add([ordered]@{
+        stage = $stage; working_set_bytes = $process.WorkingSet64; private_commit_bytes = $process.PrivateMemorySize64
+        handles = $process.HandleCount
+        cpu_percent_one_core = ($process.TotalProcessorTime.TotalMilliseconds - $before) * 100 / $watch.Elapsed.TotalMilliseconds
+    })
+}
+
+try {
+    [IO.File]::WriteAllText($config,"[Dock]`r`nSearchAppsOnly=1`r`n",[Text.Encoding]::Unicode)
+    foreach ($setting in @(@('QuickSearchEnabled','0'), @('SearchHotkeyModifiers','3'), @('SearchHotkeyKey','32'),
+        @('Language','1'), @('SearchAppDirectory',$fixtureFolder))) {
+        [void][QuickSearchProbe]::WritePrivateProfileString('Dock',$setting[0],$setting[1],$config)
+    }
+    $token = "QuickSearchFixture$PID"
+    $appQuery = 'WinDock Search Fixture search-launch-fixture.exe'
+    $fixtureExe = Join-Path $profile 'search-launch-fixture.exe'
+    Copy-Item -LiteralPath (Join-Path $root "out\build\$Preset\dock_application_tests.exe") -Destination $fixtureExe
+    $shortcutFile = Join-Path $fixtureFolder 'WinDock Search Fixture.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($shortcutFile)
+    $shortcut.TargetPath = $fixtureExe
+    $shortcut.Arguments = "--fixture $token"
+    $shortcut.WorkingDirectory = $fixtureFolder
+    $shortcut.Save()
+    $longName = 'Keyboard Detail Sample with a long application display name'
+    $detailExe = Join-Path $profile 'result-detail-sample.exe'
+    Copy-Item -LiteralPath $fixtureExe -Destination $detailExe
+    $detailTargets = foreach ($variant in @('First','Second')) {
+        $directory = Join-Path $fixtureFolder $variant
+        [void][IO.Directory]::CreateDirectory($directory)
+        $link = Join-Path $directory "$longName.lnk"
+        $detailShortcut = $shell.CreateShortcut($link)
+        $detailShortcut.TargetPath = $detailExe
+        $detailShortcut.Arguments = "--fixture ${token}$variant"
+        $detailShortcut.Save()
+        $link
+    }
+
+    Start-Dock
+    Sample-Resources 'disabled_initial'
+    Assert ([QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,3,32)) 'Disabled feature does not reserve the shortcut'
+    [void][QuickSearchProbe]::UnregisterHotKey([IntPtr]::Zero,0x5740)
+    [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+    $panel = Wait-Window 'WinDock.Settings'
+    Click $panel 207
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,234)) -eq '快捷搜索') 'Chinese settings page is present'
+    Assert ([QuickSearchProbe]::GetDlgItem($panel,342) -eq [IntPtr]::Zero) 'Settings has no independent search scope switch'
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,341)) -match 'Everything.*当前会话') 'Settings explains file search and clipboard retention'
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,344)) -eq '应用列表' -and
+        [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,345)) -eq '应用网格') 'Layout choices apply to apps'
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,353)) -eq '启用剪贴板历史' -and
+        (Send ([QuickSearchProbe]::GetDlgItem($panel,353)) 0x00f0).ToInt32() -eq 0) 'Clipboard history is off by default'
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,348)) -eq '600 DIP') 'Default search width is shown in Settings'
+    Assert ([QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,3,32)) 'Conflict fixture reserves the default shortcut'
+    Click $panel 330
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','QuickSearchEnabled',0,$config) -eq 0) 'Shortcut conflict leaves the feature disabled'
+    Assert ((Send ([QuickSearchProbe]::GetDlgItem($panel,330)) 0x00f0).ToInt64() -eq 0) 'Failed enable restores the unchecked switch'
+    [void][QuickSearchProbe]::UnregisterHotKey([IntPtr]::Zero,0x5740)
+    Click $panel 330
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','QuickSearchEnabled',0,$config) -eq 1) 'Enabling search persists immediately'
+    Assert (![QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,3,32)) 'Enabled feature registers its global shortcut'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 100
+        $statusText = [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,335))
+    } while ($statusText -notmatch '\d+' -and $clock.ElapsedMilliseconds -lt 20000)
+    Assert ($statusText -match '\d+') 'Application catalog finishes in the background'
+    $catalogStatus = $statusText
+    [QuickSearchProbe]::Capture($panel,(Join-Path $outputFolder 'settings-zh.png'))
+
+    # Switch language through the actual settings controls.
+    Click $panel 201; Click $panel 215; Click $panel 207
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,234)) -eq 'Quick Search') 'English page updates immediately'
+    [QuickSearchProbe]::Capture($panel,(Join-Path $outputFolder 'settings-en.png'))
+    Click $panel 201; Click $panel 216; Click $panel 207
+    [void](Send $panel 0x0010)
+    Sample-Resources 'enabled_hidden'
+
+    $clock.Restart(); $search = Open-Search; $firstOpenMs = $clock.Elapsed.TotalMilliseconds
+    Assert ([QuickSearchProbe]::GetForegroundWindow() -eq $search) 'Global shortcut activates the search window'
+    Assert ([Math]::Abs([QuickSearchProbe]::WidthDip($search) - 600) -le 1) 'Default search window is 600 DIP wide'
+    Assert ([QuickSearchProbe]::HasFloatingSearchShape($search)) 'The search capsule and category buttons leave transparent gaps'
+    $appsUseLightTheme = [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize','AppsUseLightTheme',1)
+    Capture-SearchTheme $search 'search-system-zh.png' ($appsUseLightTheme -eq 0)
+    $list = [QuickSearchProbe]::GetDlgItem($search,102)
+    $expectedCategories = @('应用','文件','剪贴板')
+    foreach ($category in 0..2) {
+        Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($search,(105 + $category))) -eq $expectedCategories[$category]) 'Search category has the expected accessible label and order'
+    }
+    [QuickSearchProbe]::Keys(0x10,0x09)
+    Wait-DockTestState { [QuickSearchProbe]::FocusedWindow() -eq [QuickSearchProbe]::GetDlgItem($search,107) } 'Clipboard category is not keyboard accessible.'
+    [QuickSearchProbe]::Keys(13)
+    Wait-DockTestState { [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($search,103)) -match '启用剪贴板' } 'The disabled clipboard category does not show its settings hint.'
+    Assert ((Send $list 0x018b).ToInt32() -eq 0) 'Disabled clipboard category exposes no history'
+    Capture-SearchTheme $search 'search-clipboard-off-zh.png' ($appsUseLightTheme -eq 0)
+    Click $search 105
+    if ($ClipboardFixture) {
+        [void](Send $search 0x0010)
+        [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+        $panel = Wait-Window 'WinDock.Settings'; Click $panel 207; Click $panel 353
+        Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchClipboardEnabled',0,$config) -eq 1) 'Clipboard enable setting saves immediately'
+        [void](Send $panel 0x0010)
+        $firstClip = "WinDock $token First`r`n第二行"
+        [Windows.Forms.Clipboard]::SetText($firstClip)
+        Start-Sleep -Milliseconds 150
+        $secondClip = "WinDock $token Second"
+        [Windows.Forms.Clipboard]::SetText($secondClip)
+        Start-Sleep -Milliseconds 150
+        $search = Open-Search
+        $list = [QuickSearchProbe]::GetDlgItem($search,102)
+        Click $search 107
+        Assert ((Send $list 0x018b).ToInt32() -eq 2) 'Clipboard captures while search is closed and displays recent text without a query'
+        $point = [QuickSearchProbe]::ItemPoint($list,1)
+        [void][QuickSearchProbe]::PostMessage($list,0x0201,[IntPtr]1,$point)
+        [void][QuickSearchProbe]::PostMessage($list,0x0202,[IntPtr]::Zero,$point)
+        Wait-DockTestState { (Send $list 0x0188).ToInt32() -eq 1 } 'A single click did not select the targeted clipboard entry.'
+        Assert ([QuickSearchProbe]::IsWindow($search) -and [Windows.Forms.Clipboard]::GetText() -ceq $secondClip) 'A single click selects the clipboard entry without copying it'
+        [void][QuickSearchProbe]::PostMessage($list,0x0203,[IntPtr]1,$point)
+        Wait-Closed $search
+        Assert ([Windows.Forms.Clipboard]::GetText() -ceq $firstClip) 'Double-click copies the original multiline text'
+
+        $search = Open-Search
+        $list = [QuickSearchProbe]::GetDlgItem($search,102)
+        Click $search 107
+        Set-Query $search '第二行 first'
+        Assert ((Send $list 0x018b).ToInt32() -eq 1) 'Clipboard search matches case-insensitive and CJK terms across lines'
+        Set-Query $search ''
+        Invoke-ClipboardMenu $list 1 1
+        Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 2 -and [Windows.Forms.Clipboard]::GetText() -ceq $secondClip } 'Right-click Copy did not complete.'
+        Assert ([Windows.Forms.Clipboard]::GetText() -ceq $secondClip -and (Send $list 0x018b).ToInt32() -eq 2) 'Right-click Copy targets the clicked entry and keeps it in history'
+        Invoke-ClipboardMenu $list 1 0
+        Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 } 'Right-click Cut did not remove the copied entry.'
+        Assert ([Windows.Forms.Clipboard]::GetText() -ceq $firstClip) 'Right-click Cut copies the original text before removing the entry'
+        Invoke-ClipboardMenu $list 0 2
+        Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 0 } 'Right-click Delete did not remove the targeted entry.'
+        Assert ([Windows.Forms.Clipboard]::GetText() -ceq $firstClip) 'Right-click Delete leaves the system clipboard intact and Cut does not get captured again'
+
+        [Windows.Forms.Clipboard]::SetText($secondClip)
+        Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 } 'The open history did not capture the new text.'
+        [QuickSearchProbe]::Keys(13); Wait-Closed $search
+        Assert ([Windows.Forms.Clipboard]::GetText() -ceq $secondClip) 'The clipboard entry can also be copied with Enter'
+        [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+        $panel = Wait-Window 'WinDock.Settings'; Click $panel 207; Click $panel 353
+        Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchClipboardEnabled',1,$config) -eq 0) 'Clipboard disable setting saves immediately'
+        [Windows.Forms.Clipboard]::SetText("WinDock $token Disabled")
+        Start-Sleep -Milliseconds 150
+        Click $panel 353; [void](Send $panel 0x0010)
+        $search = Open-Search
+        $list = [QuickSearchProbe]::GetDlgItem($search,102)
+        Click $search 107
+        Assert ((Send $list 0x018b).ToInt32() -eq 0) 'Disabling clears history and stops monitoring'
+        Click $search 105
+    }
+    $emptyBounds = New-Object QuickSearchProbe+Rect
+    [void][QuickSearchProbe]::GetClientRect($search,[ref]$emptyBounds)
+    Assert ((Send $list 0x018b).ToInt64() -eq 0) 'Opening search without a keyword shows no applications'
+    Set-Query $search '.exe'
+    $first = [QuickSearchProbe]::ItemRect($list,0)
+    $second = [QuickSearchProbe]::ItemRect($list,1)
+    Assert ($first.Left -eq $second.Left -and $second.Top -eq $first.Bottom) 'Missing layout preference defaults to vertical rows'
+    [QuickSearchProbe]::Keys(0x28); Start-Sleep -Milliseconds 30
+    Assert ((Send $list 0x0188).ToInt64() -eq 1) 'Down arrow selects the next result from the input field'
+    [QuickSearchProbe]::Keys(0x26); Start-Sleep -Milliseconds 30
+    Assert ((Send $list 0x0188).ToInt64() -eq 0) 'Up arrow restores the previous selection'
+    Set-Query $search $appQuery
+    $list = [QuickSearchProbe]::GetDlgItem($search,102)
+    Assert ((Send $list 0x018b).ToInt64() -eq 1) 'Portable app directory returns the fixture exactly once'
+    Start-Sleep -Milliseconds 250
+    [QuickSearchProbe]::Capture($search,(Join-Path $outputFolder 'search-zh.png'))
+    Sample-Resources 'visible_idle'
+    Set-Query $search ''
+    $clearedBounds = New-Object QuickSearchProbe+Rect
+    [void][QuickSearchProbe]::GetClientRect($search,[ref]$clearedBounds)
+    $clearedCount = (Send $list 0x018b).ToInt64()
+    Assert ($clearedCount -eq 0 -and $clearedBounds.Bottom -eq $emptyBounds.Bottom) "Clearing input restores the compact window (items=$clearedCount, before=$($emptyBounds.Bottom), after=$($clearedBounds.Bottom))"
+    Set-Query $search " `t$([char]0x3000)"
+    Assert ((Send $list 0x018b).ToInt64() -eq 0) 'Whitespace-only input shows no applications'
+    Set-Query $search 'WinDock Search Fixture'
+    Set-Query $search 'not-an-app-no-match-73c1'
+    Assert ((Send $list 0x018b).ToInt64() -eq 0) 'No-match query clears old results'
+    Set-Query $search 'WinDock Search Fixture'
+    [void](Send ([QuickSearchProbe]::GetDlgItem($search,101)) 0x010d)
+    [void][QuickSearchProbe]::PostMessage([QuickSearchProbe]::GetDlgItem($search,101),0x0100,[IntPtr]13,[IntPtr]::Zero)
+    Start-Sleep -Milliseconds 80
+    Assert ([QuickSearchProbe]::IsWindow($search)) 'Enter during IME composition does not launch'
+    [void](Send ([QuickSearchProbe]::GetDlgItem($search,101)) 0x010e)
+
+    $watchShortcutFile = Join-Path $fixtureFolder "Watch Fixture $PID.lnk"
+    $watchShortcut = $shell.CreateShortcut($watchShortcutFile)
+    $watchShortcut.TargetPath = $fixtureExe
+    $watchShortcut.Arguments = "--fixture ${token}Watch"
+    $watchShortcut.Save()
+    $clock.Restart()
+    do {
+        Set-Query $search "Watch Fixture $PID"
+        if ((Send $list 0x018b).ToInt64() -eq 1) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.ElapsedMilliseconds -lt 10000)
+    Assert ((Send $list 0x018b).ToInt64() -eq 1) 'Directory notification adds new applications without polling'
+    Remove-Item -LiteralPath $watchShortcutFile
+    $clock.Restart()
+    do {
+        Set-Query $search "Watch Fixture $PID"
+        if ((Send $list 0x018b).ToInt64() -eq 0) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.ElapsedMilliseconds -lt 10000)
+    Assert ((Send $list 0x018b).ToInt64() -eq 0) 'Directory notification removes deleted application shortcuts'
+
+    $latencies = [Collections.Generic.List[double]]::new()
+    foreach ($iteration in 1..100) {
+        $query = @('code','记事','WinDock Search Fixture','no-result-73c1','windows')[$iteration % 5]
+        $clock.Restart()
+        Set-Query $search $query
+        [void][QuickSearchProbe]::RedrawWindow($search,[IntPtr]::Zero,[IntPtr]::Zero,0x181)
+        $latencies.Add($clock.Elapsed.TotalMilliseconds)
+    }
+    $orderedTimes = @($latencies | Sort-Object)
+    $latencyP95 = $orderedTimes[94]
+    Assert ($latencyP95 -lt 50) 'Input-to-forced-paint P95 is below 50 ms on the local catalog'
+    Set-Query $search $appQuery
+    Assert ([QuickSearchProbe]::GetForegroundWindow() -eq $search -and (Send $list 0x0188).ToInt64() -eq 0) 'The fixture is selected in the foreground before pressing Enter'
+    [QuickSearchProbe]::Keys(13)
+    Wait-Closed $search
+    Assert-FixtureLaunch 'Enter launches the application with original shortcut arguments'
+
+    $search = Open-Search
+    Set-Query $search $appQuery
+    $list = [QuickSearchProbe]::GetDlgItem($search,102)
+    [void](Send $list 0x0201 1 0x00140014)
+    [void][QuickSearchProbe]::PostMessage($list,0x0202,[IntPtr]::Zero,[IntPtr]0x00140014)
+    Wait-Closed $search
+    Assert-FixtureLaunch 'Single-clicking a result launches the selected application'
+
+    $search = Open-Search
+    [QuickSearchProbe]::Keys(0x11,0x12,0x20); Wait-Closed $search
+    $search = Open-Search
+    [QuickSearchProbe]::Keys(27); Wait-Closed $search
+    Assert $true 'Repeated shortcut toggles and Escape dismisses search'
+    Sample-Resources 'closed_after_search'
+
+    # Warm icon jobs and UI resources before sampling repeated open/close cycles.
+    $search = Open-Search; Start-Sleep -Milliseconds 300
+    [void](Send $search 0x0010); Start-Sleep -Milliseconds 150
+    $gdiBefore = [QuickSearchProbe]::GetGuiResources($process.Handle,0)
+    $userBefore = [QuickSearchProbe]::GetGuiResources($process.Handle,1)
+    $warmOpens = [Collections.Generic.List[double]]::new()
+    foreach ($iteration in 1..12) {
+        $clock.Restart(); $search = Open-Search; $warmOpens.Add($clock.Elapsed.TotalMilliseconds)
+        [void](Send $search 0x0010)
+    }
+    Start-Sleep -Milliseconds 300
+    $gdiAfter = [QuickSearchProbe]::GetGuiResources($process.Handle,0)
+    $userAfter = [QuickSearchProbe]::GetGuiResources($process.Handle,1)
+    Assert ($gdiAfter -le $gdiBefore + 2) 'Repeated search windows do not grow GDI resources'
+    Assert ($userAfter -le $userBefore + 2) 'Repeated search windows do not grow USER resources'
+
+    [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+    $panel = Wait-Window 'WinDock.Settings'; Click $panel 207
+    Click $panel 345
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchHorizontal',0,$config) -eq 1) 'Horizontal layout saves immediately'
+    $widthSlider = [QuickSearchProbe]::GetDlgItem($panel,347)
+    [void](Send $widthSlider 0x0405 1 540)
+    [void](Send $panel 0x0114 5 $widthSlider.ToInt64())
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,348)) -eq '540 DIP') 'Dragging the width slider shows the requested width'
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchWidth',600,$config) -eq 600) 'Width preview is saved when the slider is released'
+    [void](Send $panel 0x0114 8 $widthSlider.ToInt64())
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchWidth',0,$config) -eq 540) 'Width saves on slider release'
+    Click $panel 351
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchTheme',0,$config) -eq 1) 'Light theme saves immediately'
+    [QuickSearchProbe]::Capture($panel,(Join-Path $outputFolder 'settings-horizontal-zh.png'))
+    [void](Send $panel 0x0010)
+    $search = Open-Search
+    Assert ([Math]::Abs([QuickSearchProbe]::WidthDip($search) - 540) -le 1) 'Configured width applies to horizontal search'
+    $list = [QuickSearchProbe]::GetDlgItem($search,102)
+    Assert ((Send $list 0x018b).ToInt64() -eq 0) 'Horizontal layout opens without default cards'
+    Set-Query $search 'Keyboard Detail Sample'
+    $detail = [QuickSearchProbe]::GetDlgItem($search,104)
+    Wait-DockTestState { [QuickSearchProbe]::IsWindowVisible($detail) } 'The full name of the selected result did not appear.'
+    $firstDetail = [QuickSearchProbe]::EditText($detail)
+    Assert ($firstDetail.StartsWith($longName) -and @($detailTargets | Where-Object { $firstDetail.EndsWith($_) }).Count -eq 1) "Selected grid card exposes its full name and target (actual: $firstDetail)"
+    [QuickSearchProbe]::Keys(0x27)
+    Wait-DockTestState { [QuickSearchProbe]::EditText($detail) -ne $firstDetail } 'Detail did not follow keyboard selection within the same row.'
+    $secondDetail = [QuickSearchProbe]::EditText($detail)
+    Assert ($secondDetail.StartsWith($longName) -and @($detailTargets | Where-Object { $secondDetail.EndsWith($_) }).Count -eq 1) "Same-name grid cards show distinct targets (actual: $secondDetail)"
+    [QuickSearchProbe]::Capture($search,(Join-Path $outputFolder 'search-long-name-zh.png'))
+    [QuickSearchProbe]::Keys(0x09)
+    Wait-DockTestState { [QuickSearchProbe]::FocusedWindow() -eq $detail } 'Tab did not focus selected result details.'
+    [void](Send $detail 0x0102 88)
+    Assert ([QuickSearchProbe]::EditText($detail) -eq $secondDetail) 'Selected result details are read-only'
+    [QuickSearchProbe]::Keys(0x23)
+    Wait-DockTestState { ((Send $detail 0xb0).ToInt32() -band 0xffff) -eq $secondDetail.Length } 'End did not reach the end of the full target path.'
+    [QuickSearchProbe]::Capture($search,(Join-Path $outputFolder 'search-long-name-end-zh.png'))
+    [QuickSearchProbe]::Keys(0x10,0x09)
+    Wait-DockTestState { [QuickSearchProbe]::FocusedWindow() -eq [QuickSearchProbe]::GetDlgItem($search,101) } 'Shift+Tab did not return focus to the search input.'
+    Assert $true 'Tab makes the full result accessible by keyboard and Shift+Tab returns to input'
+    Set-Query $search '.exe'
+    $first = [QuickSearchProbe]::ItemRect($list,0)
+    $second = [QuickSearchProbe]::ItemRect($list,1)
+    Assert ($second.Left -eq $first.Left -and $second.Top -eq $first.Bottom) 'Horizontal grid wraps into another row'
+    $client = New-Object QuickSearchProbe+Rect
+    [void][QuickSearchProbe]::GetClientRect($list,[ref]$client)
+    Assert ($second.Bottom -le $client.Bottom -and $client.Bottom -le ($first.Bottom * 3)) 'The grid shows two or three full rows'
+    Assert (![QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($search,103))) 'Search results omit the keyboard hint'
+    [QuickSearchProbe]::Keys(0x28); Start-Sleep -Milliseconds 30
+    Assert ((Send $list 0x0188).ToInt64() -eq 1) 'Down selects an app in the next grid row'
+    [QuickSearchProbe]::Keys(0x26); Start-Sleep -Milliseconds 30
+    Assert ((Send $list 0x0188).ToInt64() -eq 0) 'Up returns to the first grid row'
+    Start-Sleep -Milliseconds 200
+    Capture-SearchTheme $search 'search-horizontal-zh.png' $false
+    Assert ([QuickSearchProbe]::GetForegroundWindow() -eq $search) 'Search must remain foreground before paging'
+    [QuickSearchProbe]::Keys(0x22)
+    Wait-DockTestState { (Send $list 0x0188).ToInt32() -gt 1 } 'Search did not select a new page'
+    $selected = (Send $list 0x0188).ToInt32()
+    $rect = [QuickSearchProbe]::ItemRect($list,$selected)
+    Assert ($selected -gt 1 -and (Send $list 0x018e).ToInt64() -gt 0 -and
+        $rect.Top -ge 0 -and $rect.Bottom -le $client.Bottom) 'Page Down scrolls the selected grid row into view'
+    [void](Send $list 0x0197 0)
+    [void][QuickSearchProbe]::PostMessage($list,0x020a,[IntPtr](-7864320),[IntPtr]::Zero)
+    Start-Sleep -Milliseconds 35
+    Assert ((Send $list 0x018e).ToInt64() -gt 0) 'The mouse wheel scrolls the grid vertically'
+    Set-Query $search 'README.md'
+    Start-Sleep -Milliseconds 300
+    Assert ((Send $list 0x018b).ToInt64() -eq 0 -and [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($search,103)) -eq '没有匹配的应用。') 'The horizontal grid ignores indexed files and file search status'
+    Set-Query $search $appQuery
+    Assert ((Send $list 0x018b).ToInt64() -eq 1) 'Card launch query returns the fixture alone'
+    [void][QuickSearchProbe]::GetClientRect($list,[ref]$client)
+    [void][QuickSearchProbe]::PostMessage($list,0x0202,[IntPtr]::Zero,[IntPtr](0x00140000 + $client.Right - 20))
+    Start-Sleep -Milliseconds 50
+    Assert ([QuickSearchProbe]::IsWindow($search)) 'Clicking an empty grid cell does not open an app'
+    [void][QuickSearchProbe]::PostMessage($list,0x0202,[IntPtr]::Zero,[IntPtr]0x00140014)
+    Wait-Closed $search
+    Assert-FixtureLaunch 'Clicking a card launches the selected application'
+    [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+    $panel = Wait-Window 'WinDock.Settings'; Click $panel 207
+    Click $panel 352
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchTheme',0,$config) -eq 2) 'Dark theme saves immediately'
+    Click $panel 334
+    [QuickSearchProbe]::Keys(0x73) # F4
+    Start-Sleep -Milliseconds 100
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchHotkeyKey',0,$config) -eq 0x73) 'Custom F4 shortcut is recorded and saved'
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchHotkeyModifiers',9,$config) -eq 0) 'Single function key is saved without modifiers'
+    Assert ([QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,0,0x74)) 'Conflict fixture reserves F5'
+    Click $panel 334
+    [void][QuickSearchProbe]::PostMessage([QuickSearchProbe]::GetDlgItem($panel,334),0x0100,[IntPtr]0x74,[IntPtr]::Zero)
+    Start-Sleep -Milliseconds 100
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchHotkeyKey',0,$config) -eq 0x73) 'Conflicting replacement retains the previous F4 shortcut'
+    [void][QuickSearchProbe]::UnregisterHotKey([IntPtr]::Zero,0x5740)
+    Click $panel 337
+    $search = Wait-Window 'WinDock.QuickSearch'
+    Start-Sleep -Milliseconds 100
+    [void][QuickSearchProbe]::SetForegroundWindow($panel)
+    Wait-Closed $search
+    Assert $true 'Search closes when focus moves to another window'
+    [void](Send $panel 0x0010)
+    [QuickSearchProbe]::Keys(0x73); $search = Wait-Window 'WinDock.QuickSearch'
+    Assert $true 'Custom F4 shortcut opens search'
+    [void](Send $search 0x0010)
+    Stop-Dock
+    Start-Dock
+    $search = Open-Search @(0x73)
+    Assert $true 'Enabled state and shortcut survive a process restart'
+    $list = [QuickSearchProbe]::GetDlgItem($search,102)
+    Set-Query $search '.exe'
+    $bounds = [QuickSearchProbe]::ItemRect($list,0)
+    $rowDip = ($bounds.Bottom - $bounds.Top) * 96.0 / [QuickSearchProbe]::GetDpiForWindow($search)
+    Assert ([Math]::Abs($rowDip - 90) -le 1) 'Horizontal layout survives a process restart'
+    Assert ([Math]::Abs([QuickSearchProbe]::WidthDip($search) - 540) -le 1) 'Configured width survives a process restart'
+    Start-Sleep -Milliseconds 250
+    Capture-SearchTheme $search 'search-horizontal-dark-zh.png' $true
+    [void](Send $search 0x0010)
+    Stop-Dock
+    Assert ([QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,0,0x73)) 'Startup conflict fixture reserves F4'
+    Start-Dock
+    [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+    $panel = Wait-Window 'WinDock.Settings'; Click $panel 207
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,335)) -match '快捷键') 'Startup conflict is reported while Dock and Settings remain usable'
+    [void][QuickSearchProbe]::UnregisterHotKey([IntPtr]::Zero,0x5740)
+    Click $panel 330
+    Assert ([QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,0,0x73)) 'Disabling search releases custom hotkey immediately'
+    [void][QuickSearchProbe]::UnregisterHotKey([IntPtr]::Zero,0x5740)
+    Click $panel 330
+    Click $panel 344
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchHorizontal',1,$config) -eq 0) 'Vertical layout saves immediately'
+    Click $panel 337
+    $search = Wait-Window 'WinDock.QuickSearch'
+    Assert ([Math]::Abs([QuickSearchProbe]::WidthDip($search) - 540) -le 1) 'Configured width also applies to vertical search'
+    $list = [QuickSearchProbe]::GetDlgItem($search,102)
+    $footer = [QuickSearchProbe]::GetDlgItem($search,103)
+    $fileTimes = @()
+    Click $search 106
+    Assert ((Send $list 0x018b).ToInt64() -eq 0) 'File search opens without default results'
+    Set-Query $search 'WinDock Search Fixture'
+    if ($IndexedFixture) {
+        $clock.Restart()
+        while ((Send $list 0x018b).ToInt64() -lt 1 -and $clock.ElapsedMilliseconds -lt 2500) { Start-Sleep -Milliseconds 2 }
+        Assert ((Send $list 0x018b).ToInt64() -eq 1) "File query returns only the indexed file (status: $([QuickSearchProbe]::Text($footer)))"
+        Capture-SearchTheme $search 'search-files-zh.png' $true
+        foreach ($iteration in 1..40) {
+            Set-Query $search 'README.md'
+            $clock.Restart(); Set-Query $search 'WinDock Search Fixture'
+            Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 -and
+                [QuickSearchProbe]::EditText([QuickSearchProbe]::GetDlgItem($search,104)) -match 'WinDock Search Fixture' } 'Latest file query did not return its file' 2000
+            $fileTimes += $clock.Elapsed.TotalMilliseconds
+        }
+        Assert $true 'Rapid edits show the latest file query'
+        Set-Query $search 'README.md'
+        $clock.Restart()
+        while ((Send $list 0x018b).ToInt64() -eq 0 -and $clock.ElapsedMilliseconds -lt 2000) { Start-Sleep -Milliseconds 2 }
+        Assert ((Send $list 0x018b).ToInt64() -eq 1 -and (Send $list 0x0188).ToInt64() -eq 0) 'A file-only match is selected'
+    } else {
+        $clock.Restart()
+        while ([QuickSearchProbe]::Text($footer) -notmatch '不可用' -and $clock.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 }
+        Assert ([QuickSearchProbe]::Text($footer) -match '不可用') 'Missing Everything reports degraded file search'
+        Assert ((Send $list 0x018b).ToInt64() -eq 0) 'The file category does not show apps when Everything is unavailable'
+    }
+    Set-Query $search 'WinDock Search Fixture'
+    Click $search 105
+    Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 } 'Changing categories did not retain the query and return the fixture application.'
+    Start-Sleep -Milliseconds 350
+    Assert ((Send $list 0x018b).ToInt32() -eq 1 -and ![QuickSearchProbe]::Text($footer)) 'Stale file search does not change the app list or its status'
+    [void](Send $search 0x0010)
+    Stop-Dock
+    Start-Dock
+    $search = Open-Search @(0x73)
+    $list = [QuickSearchProbe]::GetDlgItem($search,102)
+    Set-Query $search '.exe'
+    $bounds = [QuickSearchProbe]::ItemRect($list,0)
+    $rowDip = ($bounds.Bottom - $bounds.Top) * 96.0 / [QuickSearchProbe]::GetDpiForWindow($search)
+    Assert ([Math]::Abs($rowDip - 42) -le 1) 'Vertical layout survives a restart'
+    [void](Send $search 0x0010)
+    [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+    $panel = Wait-Window 'WinDock.Settings'; Click $panel 207
+    Click $panel 350
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchTheme',-1,$config) -eq 0) 'Follow system can be restored'
+    [void](Send $panel 0x0010)
+    $process.Refresh()
+    $fileLatency = if ($fileTimes.Count) {
+        $times = @($fileTimes | Sort-Object)
+        @{p50=$times[19]; p95=$times[37]; max=$times[-1]}
+    }
+    $result = [ordered]@{
+        passed = $true; checks = $checks; catalog = $catalogStatus
+        input_to_forced_paint_ms = @{ p50 = $orderedTimes[49]; p95 = $latencyP95; max = $orderedTimes[-1] }
+        initial_window_open_ms = $firstOpenMs
+        warm_window_open_ms = @($warmOpens | Sort-Object)
+        gdi_before_after = @($gdiBefore,$gdiAfter); user_before_after = @($userBefore,$userAfter)
+        working_set_bytes = $process.WorkingSet64; private_commit_bytes = $process.PrivateMemorySize64
+        file_search = if ($IndexedFixture) { 'Everything IPC with isolated fixture index' } else { 'Unavailable backend verified' }
+        file_input_to_list_ms = $fileLatency
+        clipboard_capture = [bool]$ClipboardFixture
+        resource_samples = $resourceSamples
+    }
+    $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $Report -Encoding UTF8
+    $result | ConvertTo-Json -Depth 5
+} finally {
+    if ($fixtureProcess) { [QuickSearchProbe]::CloseWindows($fixtureProcess) }
+    [void][QuickSearchProbe]::UnregisterHotKey([IntPtr]::Zero,0x5740)
+    try { Stop-Dock } finally {
+        if ($ClipboardFixture -and $firstClip) { [Windows.Forms.Clipboard]::Clear() }
+    }
+}

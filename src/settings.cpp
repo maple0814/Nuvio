@@ -1,0 +1,1774 @@
+// Hallmark pre-emit critique: P5 H5 E4 S5 R5 V4; compact native settings with flat rows.
+#include "app.hpp"
+#include "settings_theme.hpp"
+#include "version.h"
+#include "resource_ids.h"
+
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+#include <stdexcept>
+
+namespace dock {
+namespace {
+constexpr wchar_t settingsWindowClass[] = L"WinDock.Settings";
+constexpr UINT_PTR hideTimer = 2;
+constexpr UINT_PTR installedAppScanTimer = 3;
+constexpr UINT_PTR installedAppSearchTimer = 4;
+constexpr UINT listIconReadyMessage = WM_APP + 43;
+enum ControlId {
+    tabDock = 200, tabAppearance, tabBackground, tabLanguage, tabAbout, tabBehavior, tabPinned, tabQuickSearch,
+    sizeTrack = 210, opacityTrack, radiusTrack, autoHideCheck, colorCombo, languageEnglish, languageChinese,
+    customColorButton = 219,
+    sizeLabel = 220, opacityLabel, radiusLabel, colorLabel = 224, languageLabel,
+    sizeValue = 230, opacityValue, radiusValue, aboutText,
+    pageTitle, scanSource,
+    resetButton = 241, resourceButton, feedbackText,
+    hideTaskbarCheck = 245, hideTaskbarHint, systemItemsLabel, showSettingsCheck,
+    showDesktopCheck = 250, materialLabel, materialSolid, materialFrosted, materialClear,
+    monitorLabel = 263, monitorCombo, fullscreenCheck,
+    pinnedList = 270, pinMoveUp, pinMoveDown, pinRemove, pinnedHint,
+    showTrayIconCheck = 280,
+    borderOpacityTrack = 290, borderOpacityLabel, borderOpacityValue,
+    followMouseMonitorCheck = 300, followMouseMonitorHint,
+    scanInstalledApps = 310, backToPinnedApps, installedAppSearchLabel, installedAppSearch, pinInstalledApp,
+    scanCustomDirectory, addAppsButton, scanStartMenuCommand, helpButton,
+    quickEnable = 330, quickHotkeyLabel = 332, quickHotkeyValue, quickChange,
+    quickStatus, quickRefresh, quickTry, quickFolder, quickClearFolder, quickFolderPath, quickLayoutHint,
+    quickLayoutLabel = 343, quickVertical, quickHorizontal,
+    quickWidthLabel, quickWidthTrack, quickWidthValue, quickThemeLabel, quickThemeSystem, quickThemeLight, quickThemeDark,
+    quickClipboard,
+    updateButton = 360, updateStatusText
+};
+// Keep existing page/control IDs stable; Background and Language now live in Appearance.
+constexpr int navigationOrder[]{0, 1, 6, 7, 5, 4};
+constexpr int pinnedListTop = 60, scannedListTop = 146, appListBottom = 374;
+constexpr int quickSourcesTop = 334;
+constexpr COLORREF backgroundPresets[] = {
+    RGB(220, 226, 236), RGB(104, 112, 126), RGB(43, 49, 60), RGB(56, 116, 170), RGB(154, 104, 132)
+};
+
+int Pixel(HWND window, int dip) {
+    return MulDiv(dip, static_cast<int>(GetDpiForWindow(window)), 96);
+}
+
+HWND Control(HWND window, int id) { return GetDlgItem(window, id); }
+
+std::wstring InstalledAppSearchKey(const LaunchEntry& entry) {
+    std::wstring key;
+    key.reserve(entry.label.size() + entry.target.size() + entry.executable.size() + 2);
+    key = PathKey(entry.label);
+    key.push_back(L'\n');
+    key += PathKey(entry.target);
+    key.push_back(L'\n');
+    key += PathKey(entry.executable);
+    return key;
+}
+
+void DrawNavigationSymbol(glass::Canvas& canvas, int page, float x, float y, D2D1_COLOR_F color) {
+    const auto line = [&](float a, float b, float c, float d) {
+        canvas.Line(x + a, y + b, x + c, y + d, color, 1.4f);
+    };
+    const auto rim = [&](float a, float b, float c, float d, float radius) {
+        canvas.Rim(D2D1::RectF(x + a, y + b, x + c, y + d), radius, color, 1.4f);
+    };
+    switch (page) {
+    case 0:
+        rim(1, 4, 17, 15, 3);
+        for (int i = 0; i < 3; ++i) canvas.Circle(x + 5 + static_cast<float>(i) * 4, y + 9, 1.3f, color);
+        break;
+    case 1:
+        for (int i = 0; i < 3; ++i) {
+            const float row = 4 + static_cast<float>(i) * 5;
+            line(1, row, 17, row);
+            canvas.Circle(x + (i == 1 ? 12.0f : 6.0f), y + row, 2.3f, color);
+        }
+        break;
+    case 2:
+        rim(1, 1, 17, 17, 4);
+        canvas.Circle(x + 6, y + 6, 1.5f, color);
+        line(3, 14, 8, 9); line(8, 9, 12, 13); line(12, 13, 15, 10);
+        break;
+    case 3:
+        rim(1, 1, 17, 17, 8); rim(5, 1, 13, 17, 4);
+        line(1, 9, 17, 9); line(3, 5, 15, 5); line(3, 13, 15, 13);
+        break;
+    case 4:
+        rim(1, 1, 17, 17, 8); canvas.Circle(x + 9, y + 5, 1, color);
+        line(9, 8, 9, 13);
+        break;
+    case 5:
+        rim(1, 2, 17, 13, 2); line(9, 13, 9, 17); line(5, 17, 13, 17);
+        break;
+    case 6:
+        rim(5, 1, 13, 5, 1); line(6, 5, 5, 10); line(12, 5, 13, 10);
+        line(5, 10, 3, 12); line(3, 12, 15, 12); line(15, 12, 13, 10); line(9, 12, 9, 18);
+        break;
+    case 7:
+        rim(1, 1, 13, 13, 6); line(11, 11, 18, 18);
+        break;
+    }
+}
+
+DWORD GlassStyle(const wchar_t* className, DWORD style) {
+    if (wcscmp(className, L"STATIC") == 0) return (style & ~SS_TYPEMASK) | SS_OWNERDRAW;
+    if (wcscmp(className, L"BUTTON") == 0 &&
+        ((style & BS_TYPEMASK) == BS_PUSHBUTTON || (style & BS_TYPEMASK) == BS_DEFPUSHBUTTON)) {
+        return (style & ~BS_TYPEMASK) | BS_OWNERDRAW;
+    }
+    return style;
+}
+
+void StyleSettingsControl(HWND window, const wchar_t* className, DWORD style) {
+    if (wcscmp(className, L"STATIC") == 0 || wcscmp(className, L"EDIT") == 0 || wcscmp(className, L"LISTBOX") == 0) return;
+    const auto kind = wcscmp(className, TRACKBAR_CLASSW) == 0 ? glass::ControlKind::Slider :
+        wcscmp(className, L"COMBOBOX") == 0 ? glass::ControlKind::Combo :
+        (style & BS_TYPEMASK) == BS_AUTOCHECKBOX ? glass::ControlKind::Switch : glass::ControlKind::Button;
+    glass::StyleControl(window, kind);
+}
+
+std::wstring HexColor(COLORREF color) {
+    wchar_t text[8]{};
+    swprintf_s(text, L"#%02X%02X%02X", static_cast<unsigned>(GetRValue(color)),
+        static_cast<unsigned>(GetGValue(color)), static_cast<unsigned>(GetBValue(color)));
+    return text;
+}
+
+// The common-control classes stay registered for this process after first use.
+void InitializeTrackbars() {
+    static HMODULE module = LoadLibraryW(L"comctl32.dll");
+    if (!module) throw std::runtime_error("Windows common controls are unavailable");
+    using InitializeFunction = BOOL(WINAPI*)(const INITCOMMONCONTROLSEX*);
+    const auto initialize = reinterpret_cast<InitializeFunction>(GetProcAddress(module, "InitCommonControlsEx"));
+    const INITCOMMONCONTROLSEX controls{sizeof(INITCOMMONCONTROLSEX), ICC_BAR_CLASSES};
+    if (!initialize || !initialize(&controls)) throw std::runtime_error("Trackbar initialization failed");
+}
+} // namespace
+
+bool App::ApplyQuickSearch() {
+    if (!quickSearch_) return false;
+    quickSearch_->SetLanguage(language_);
+    quickSearch_->SetHorizontalLayout(searchHorizontal_);
+    quickSearch_->SetPresentation(searchWidth_, searchTheme_);
+    if (!quickSearch_->Configure(quickSearchEnabled_, searchHotkeyModifiers_, searchHotkeyKey_,
+        configPath_.parent_path() / L"quick-search-v1.cache", pins_, searchAppDirectory_)) return false;
+    quickSearch_->SetClipboardHistory(searchClipboardEnabled_);
+    return true;
+}
+
+void App::UpdateQuickSearchSettings() {
+    if (!settingsWindow_ || settingsPage_ != 7) return;
+    const auto& text = SearchTexts(language_);
+    const auto set = [&](int id, const wchar_t* value) { SetWindowTextW(Control(settingsWindow_, id), value); };
+    set(quickEnable, text.enable); set(quickHotkeyLabel, text.hotkey);
+    set(quickClipboard, text.clipboardEnable);
+    const auto shortcut = SearchHotkeyName(searchHotkeyModifiers_, searchHotkeyKey_);
+    set(quickHotkeyValue, shortcut.c_str());
+    set(quickChange, recordingSearchHotkey_ ? text.recording : text.changeHotkey);
+    set(quickRefresh, text.refresh); set(quickTry, text.trySearch);
+    set(quickFolder, text.folder); set(quickClearFolder, text.clearFolder);
+    set(quickLayoutHint, text.layoutHint);
+    set(quickLayoutLabel, text.resultLayout);
+    set(quickWidthLabel, text.windowWidth);
+    set(quickWidthTrack, text.windowWidth);
+    const auto width = std::to_wstring(searchWidth_) + L" DIP";
+    set(quickWidthValue, width.c_str());
+    SendMessageW(Control(settingsWindow_, quickWidthTrack), TBM_SETPOS, TRUE, searchWidth_);
+    set(quickThemeLabel, text.backgroundTheme);
+    for (int i = 0; i < 3; ++i) {
+        set(quickThemeSystem + i, text.themes[i]);
+        InvalidateRect(Control(settingsWindow_, quickThemeSystem + i), nullptr, FALSE);
+    }
+    set(quickVertical, text.vertical); set(quickHorizontal, text.horizontal);
+    InvalidateRect(Control(settingsWindow_, quickVertical), nullptr, FALSE);
+    InvalidateRect(Control(settingsWindow_, quickHorizontal), nullptr, FALSE);
+    const auto source = searchAppDirectory_.empty() ? std::wstring(language_ == Language::Chinese ?
+        L"开始菜单 + Windows 应用目录" : L"Start menu + Windows applications") : searchAppDirectory_.wstring();
+    set(quickFolderPath, source.c_str());
+    SendMessageW(Control(settingsWindow_, quickEnable), BM_SETCHECK, quickSearchEnabled_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Control(settingsWindow_, quickClipboard), BM_SETCHECK, searchClipboardEnabled_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    const bool available = quickSearch_ && quickSearch_->Available();
+    const auto count = quickSearch_ ? quickSearch_->ApplicationCount() : 0;
+    const std::wstring status = !quickSearchEnabled_ ? text.disabled : !available ? text.conflict :
+        count ? std::to_wstring(count) + L" " + text.apps : text.loading;
+    set(quickStatus, status.c_str());
+    EnableWindow(Control(settingsWindow_, quickRefresh), available);
+    EnableWindow(Control(settingsWindow_, quickTry), available);
+    EnableWindow(Control(settingsWindow_, quickClearFolder), !searchAppDirectory_.empty());
+}
+
+bool App::CaptureSearchHotkey(const MSG& message) {
+    if (!recordingSearchHotkey_) return false;
+    if (!settingsWindow_ || GetFocus() != Control(settingsWindow_, quickChange)) {
+        recordingSearchHotkey_ = false; UpdateQuickSearchSettings(); return false;
+    }
+    if (message.message != WM_KEYDOWN && message.message != WM_SYSKEYDOWN &&
+        message.message != WM_KEYUP && message.message != WM_SYSKEYUP) return false;
+    const auto key = static_cast<UINT>(message.wParam);
+    if (key == VK_ESCAPE || key == VK_TAB) {
+        recordingSearchHotkey_ = false; UpdateQuickSearchSettings(); return key == VK_ESCAPE;
+    }
+    if (key == VK_CONTROL || key == VK_SHIFT || key == VK_MENU || key == VK_LWIN || key == VK_RWIN) return true;
+    UINT modifiers = 0;
+    if (GetKeyState(VK_CONTROL) & 0x8000) modifiers |= MOD_CONTROL;
+    if (GetKeyState(VK_MENU) & 0x8000) modifiers |= MOD_ALT;
+    if (GetKeyState(VK_SHIFT) & 0x8000) modifiers |= MOD_SHIFT;
+    if ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) modifiers |= MOD_WIN;
+    if (!ValidSearchHotkey(modifiers, key)) {
+        SetWindowTextW(Control(settingsWindow_, feedbackText), SearchTexts(language_).invalidHotkey); return true;
+    }
+    const UINT oldModifiers = searchHotkeyModifiers_, oldKey = searchHotkeyKey_;
+    searchHotkeyModifiers_ = modifiers; searchHotkeyKey_ = key;
+    recordingSearchHotkey_ = false;
+    try {
+        if (!ApplyQuickSearch()) {
+            searchHotkeyModifiers_ = oldModifiers; searchHotkeyKey_ = oldKey;
+            UpdateQuickSearchSettings();
+            SetWindowTextW(Control(settingsWindow_, feedbackText), SearchTexts(language_).conflict); return true;
+        }
+        CommitPanelSettings();
+    } catch (...) {
+        searchHotkeyModifiers_ = oldModifiers; searchHotkeyKey_ = oldKey;
+        ApplyQuickSearch();
+        SetWindowTextW(Control(settingsWindow_, feedbackText), Texts(language_).footerSaveError);
+    }
+    UpdateQuickSearchSettings();
+    return true;
+}
+
+void App::ChooseQuickSearchDirectory() {
+    Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
+    Check(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(picker.GetAddressOf())), "Application folder dialog");
+    DWORD flags = 0; picker->GetOptions(&flags);
+    picker->SetOptions(flags | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    picker->SetTitle(SearchTexts(language_).folderTitle);
+    const auto result = picker->Show(settingsWindow_);
+    if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
+    Check(result, "Choose application folder");
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    Check(picker->GetResult(item.GetAddressOf()), "Selected application folder");
+    PWSTR path = nullptr;
+    Check(item->GetDisplayName(SIGDN_FILESYSPATH, &path), "Application folder path");
+    const std::filesystem::path selected(path); CoTaskMemFree(path);
+    const auto previous = searchAppDirectory_;
+    searchAppDirectory_ = selected;
+    try { ApplyQuickSearch(); CommitPanelSettings(); }
+    catch (...) { searchAppDirectory_ = previous; ApplyQuickSearch(); throw; }
+    UpdateQuickSearchSettings();
+}
+
+bool App::ChooseBackgroundColor() {
+    HMODULE module = LoadLibraryW(L"comdlg32.dll");
+    if (!module) throw std::runtime_error("Windows color dialog is unavailable");
+    using ChooseFunction = BOOL(WINAPI*)(LPCHOOSECOLORW);
+    const auto choose = reinterpret_cast<ChooseFunction>(GetProcAddress(module, "ChooseColorW"));
+    if (!choose) {
+        FreeLibrary(module);
+        throw std::runtime_error("Windows color dialog is unavailable");
+    }
+    COLORREF customColors[16]{};
+    CHOOSECOLORW chooser{};
+    chooser.lStructSize = sizeof(chooser);
+    chooser.hwndOwner = settingsWindow_ ? settingsWindow_ : window_;
+    chooser.lpCustColors = customColors;
+    chooser.rgbResult = appearance_.background;
+    chooser.Flags = CC_FULLOPEN | CC_RGBINIT;
+    const BOOL selected = choose(&chooser);
+    FreeLibrary(module);
+    if (!selected) return false;
+    appearance_.background = chooser.rgbResult & 0x00ffffffu;
+    return true;
+}
+
+void App::OpenSettings(int targetPage) {
+    if (options_.smokeTest) return;
+    try {
+        const bool navigate = std::find(std::begin(navigationOrder), std::end(navigationOrder), targetPage) != std::end(navigationOrder);
+        if (settingsWindow_ && IsWindow(settingsWindow_)) {
+            if (navigate) SendMessageW(settingsWindow_, WM_COMMAND, tabDock + targetPage, 0);
+            if (targetPage == 6 && showingInstalledApps_) SendMessageW(settingsWindow_, WM_COMMAND, backToPinnedApps, 0);
+            UpdateSettingsControls();
+            ShowWindow(settingsWindow_, SW_RESTORE);
+            SetForegroundWindow(settingsWindow_);
+            return;
+        }
+        if (navigate) settingsPage_ = targetPage;
+        InitializeTrackbars();
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = SettingsWindowProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = settingsWindowClass;
+        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            throw std::runtime_error("Settings class registration failed");
+        }
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        if (!GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor)) {
+            throw std::runtime_error("Settings monitor unavailable");
+        }
+        const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        const DWORD extended = WS_EX_TOOLWINDOW;
+        RECT bounds{0, 0, Pixel(window_, settingsTheme::clientWidth), Pixel(window_, settingsTheme::clientHeight)};
+        if (!AdjustWindowRectExForDpi(&bounds, style, FALSE, extended, GetDpiForWindow(window_))) {
+            throw std::runtime_error("Settings window sizing failed");
+        }
+        const int width = bounds.right - bounds.left;
+        const int height = bounds.bottom - bounds.top;
+        const int x = monitor.rcWork.left + std::max(0L, (monitor.rcWork.right - monitor.rcWork.left - width) / 2);
+        const int y = monitor.rcWork.top + std::max(0L, (monitor.rcWork.bottom - monitor.rcWork.top - height) / 2);
+        const HWND panel = CreateWindowExW(extended, settingsWindowClass, Texts(language_).settingsTitle, style,
+            x, y, width, height, window_, nullptr, wc.hInstance, this);
+        if (!panel) throw std::runtime_error("Settings window creation failed");
+        ShowWindow(panel, SW_SHOWNORMAL);
+        UpdateWindow(panel);
+        SetForegroundWindow(panel);
+        SetFocus(Control(panel, tabDock + settingsPage_));
+    } catch (const std::exception& error) {
+        const std::wstring message(error.what(), error.what() + std::char_traits<char>::length(error.what()));
+        MessageBoxW(window_, message.c_str(), Texts(language_).settingsTitle, MB_OK | MB_ICONWARNING);
+    }
+}
+
+void App::UpdateSettingsFonts(HWND window) {
+    const UINT dpi = GetDpiForWindow(window);
+    NONCLIENTMETRICSW metrics{};
+    metrics.cbSize = sizeof(metrics);
+    if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)) {
+        throw std::runtime_error("Settings font metrics unavailable");
+    }
+    LOGFONTW font = metrics.lfMessageFont;
+    font.lfHeight = -MulDiv(10, static_cast<int>(dpi), 72);
+    const HFONT body = CreateFontIndirectW(&font);
+    font.lfHeight = -MulDiv(14, static_cast<int>(dpi), 72);
+    font.lfWeight = FW_SEMIBOLD;
+    const HFONT title = CreateFontIndirectW(&font);
+    if (!body || !title) {
+        if (body) DeleteObject(body);
+        if (title) DeleteObject(title);
+        throw std::runtime_error("Settings font creation failed");
+    }
+    for (HWND child = GetWindow(window, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(GetDlgCtrlID(child) == pageTitle ? title : body), TRUE);
+    }
+    if (settingsFont_) DeleteObject(settingsFont_);
+    if (settingsTitleFont_) DeleteObject(settingsTitleFont_);
+    settingsFont_ = body;
+    settingsTitleFont_ = title;
+}
+
+void App::CreateSettingsControls(HWND window) {
+    settingsGlass_ = std::make_unique<glass::Session>();
+    glass::ApplyBackdrop(window, false);
+    settingsBackground_ = CreateSolidBrush(settingsTheme::panelCard);
+    if (!settingsBackground_) throw std::runtime_error("Settings background creation failed");
+    const auto create = [&](const wchar_t* className, const wchar_t* text, DWORD style, int id) {
+        const HWND result = CreateWindowExW(0, className, text, WS_CHILD | GlassStyle(className, style),
+            0, 0, 0, 0, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
+        if (!result) throw std::runtime_error("Settings control creation failed");
+        StyleSettingsControl(result, className, style);
+        return result;
+    };
+    for (const int i : navigationOrder) {
+        create(L"BUTTON", Texts(language_).pageNames[i], WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, tabDock + i);
+    }
+    create(L"STATIC", L"", WS_VISIBLE | SS_LEFT, pageTitle);
+    create(L"STATIC", L"", WS_VISIBLE | SS_LEFT, feedbackText);
+    UpdateSettingsFonts(window);
+    CreateSettingsPageControls(window);
+}
+
+void App::CreateSettingsPageControls(HWND window) {
+    const auto& strings = Texts(language_);
+    const auto create = [&](const wchar_t* className, const wchar_t* text, DWORD style, int id) {
+        const HWND result = CreateWindowExW(0, className, text, WS_CHILD | WS_VISIBLE | GlassStyle(className, style),
+            0, 0, 0, 0, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
+        if (!result) throw std::runtime_error("Settings control creation failed");
+        StyleSettingsControl(result, className, style);
+        settingsPageControls_.push_back(result);
+        SendMessageW(result, WM_SETFONT, reinterpret_cast<WPARAM>(settingsFont_), TRUE);
+        return result;
+    };
+    const auto addTrackbar = [&](int id, const wchar_t* label, int minimum, int maximum, int step = 1) {
+        const HWND track = create(TRACKBAR_CLASSW, label, WS_TABSTOP | TBS_NOTICKS, id);
+        SendMessageW(track, TBM_SETRANGE, TRUE, MAKELONG(minimum, maximum));
+        SendMessageW(track, TBM_SETLINESIZE, 0, step);
+        SendMessageW(track, TBM_SETPAGESIZE, 0, 4 * step);
+    };
+
+    switch (settingsPage_) {
+    case 0:
+        create(L"STATIC", strings.sizeLabel, SS_LEFT, sizeLabel);
+        create(L"STATIC", L"", SS_RIGHT, sizeValue);
+        addTrackbar(sizeTrack, strings.sizeLabel, 36, 72);
+        create(L"BUTTON", strings.autoHideLabel, WS_TABSTOP | BS_AUTOCHECKBOX, autoHideCheck);
+        create(L"BUTTON", strings.hideTaskbarLabel, WS_TABSTOP | BS_AUTOCHECKBOX, hideTaskbarCheck);
+        create(L"STATIC", strings.hideTaskbarHint, SS_LEFT, hideTaskbarHint);
+        create(L"STATIC", strings.systemItemsLabel, SS_LEFT, systemItemsLabel);
+        create(L"BUTTON", strings.showSettingsLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showSettingsCheck);
+        create(L"BUTTON", strings.showDesktopLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showDesktopCheck);
+        break;
+    case 1: {
+        create(L"BUTTON", strings.resetButton, WS_TABSTOP | BS_PUSHBUTTON, resetButton);
+        create(L"STATIC", strings.opacityLabel, SS_LEFT, opacityLabel);
+        create(L"STATIC", L"", SS_RIGHT, opacityValue);
+        addTrackbar(opacityTrack, strings.opacityLabel, 20, 100);
+        create(L"STATIC", strings.borderOpacityLabel, SS_LEFT, borderOpacityLabel);
+        create(L"STATIC", L"", SS_RIGHT, borderOpacityValue);
+        addTrackbar(borderOpacityTrack, strings.borderOpacityLabel, 0, 100);
+        create(L"STATIC", strings.radiusLabel, SS_LEFT, radiusLabel);
+        create(L"STATIC", strings.materialLabel, SS_LEFT, materialLabel);
+        for (int i = 0; i < 3; ++i) create(L"BUTTON", strings.materialNames[i], WS_TABSTOP | BS_OWNERDRAW, materialSolid + i);
+        create(L"STATIC", L"", SS_RIGHT, radiusValue);
+        addTrackbar(radiusTrack, strings.radiusLabel, 0, 36);
+        create(L"STATIC", strings.colorLabel, SS_LEFT, colorLabel);
+        const HWND combo = create(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, colorCombo);
+        for (const auto* name : strings.presetNames) SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+        create(L"BUTTON", strings.customColorLabel, WS_TABSTOP | BS_OWNERDRAW, customColorButton);
+        create(L"STATIC", strings.languageLabel, SS_LEFT, languageLabel);
+        create(L"BUTTON", strings.languageOptions[0], WS_TABSTOP | BS_OWNERDRAW, languageEnglish);
+        create(L"BUTTON", strings.languageOptions[1], WS_TABSTOP | BS_OWNERDRAW, languageChinese);
+        break;
+    }
+    case 4:
+        create(L"STATIC", L"", SS_LEFT, aboutText);
+        create(L"BUTTON", strings.menuHelp, WS_TABSTOP | BS_PUSHBUTTON, helpButton);
+        create(L"BUTTON", strings.resourceButton, WS_TABSTOP | BS_PUSHBUTTON, resourceButton);
+        create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, updateButton);
+        create(L"STATIC", L"", SS_LEFT, updateStatusText);
+        UpdateVersionControls();
+        break;
+    case 5: {
+        create(L"STATIC", strings.monitorLabel, SS_LEFT, monitorLabel);
+        const HWND combo = create(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, monitorCombo);
+        monitors_.clear();
+        monitors_.push_back({L"", strings.primaryMonitor});
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM parameter) -> BOOL {
+            auto* list = reinterpret_cast<decltype(monitors_)*>(parameter);
+            MONITORINFOEXW info{}; info.cbSize = sizeof(info);
+            if (GetMonitorInfoW(monitor, &info)) {
+                try {
+                    DISPLAY_DEVICEW display{}; display.cb = sizeof(display);
+                    EnumDisplayDevicesW(info.szDevice, 0, &display, 0);
+                    const auto label = std::to_wstring(list->size()) + L"  |  " +
+                        (display.DeviceString[0] ? std::wstring(display.DeviceString) : std::wstring(info.szDevice)) + L"  (" +
+                        std::to_wstring(info.rcMonitor.right - info.rcMonitor.left) + L" x " +
+                        std::to_wstring(info.rcMonitor.bottom - info.rcMonitor.top) + L")";
+                    list->push_back({info.szDevice, label});
+                } catch (...) { return FALSE; }
+            }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&monitors_));
+        int selection = 0;
+        for (std::size_t i = 0; i < monitors_.size(); ++i) {
+            SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(monitors_[i].second.c_str()));
+            if (monitors_[i].first == monitorDevice_) selection = static_cast<int>(i);
+        }
+        SendMessageW(combo, CB_SETCURSEL, selection, 0);
+        create(L"BUTTON", strings.fullscreenLabel, WS_TABSTOP | BS_AUTOCHECKBOX, fullscreenCheck);
+        create(L"BUTTON", strings.showTrayIconLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showTrayIconCheck);
+        create(L"BUTTON", strings.followMouseMonitorLabel, WS_TABSTOP | BS_AUTOCHECKBOX, followMouseMonitorCheck);
+        create(L"STATIC", strings.followMouseMonitorHint, SS_LEFT, followMouseMonitorHint);
+        break;
+    }
+    case 6: {
+        if (!settingsIcons_) settingsIcons_ = std::make_unique<ListIconCache>(window, listIconReadyMessage);
+        create(L"BUTTON", strings.rescanInstalledApps, WS_TABSTOP | BS_PUSHBUTTON, scanInstalledApps);
+        create(L"BUTTON", strings.addAppsButton, WS_TABSTOP | BS_PUSHBUTTON, addAppsButton);
+        create(L"BUTTON", strings.backToPinnedApps, WS_TABSTOP | BS_PUSHBUTTON, backToPinnedApps);
+        create(L"STATIC", L"", SS_LEFT, scanSource);
+        create(L"STATIC", strings.searchInstalledApps, SS_LEFT, installedAppSearchLabel);
+        const HWND search = create(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, installedAppSearch);
+        SendMessageW(search, EM_SETLIMITTEXT, 256, 0);
+        const HWND list = create(L"LISTBOX", strings.pageNames[6], WS_TABSTOP | WS_VSCROLL |
+            LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | LBS_WANTKEYBOARDINPUT, pinnedList);
+        SendMessageW(list, LB_SETITEMHEIGHT, 0, Pixel(window, settingsTheme::appRowHeight));
+        create(L"BUTTON", strings.pinMoveUp, WS_TABSTOP | BS_PUSHBUTTON, pinMoveUp);
+        create(L"BUTTON", strings.pinMoveDown, WS_TABSTOP | BS_PUSHBUTTON, pinMoveDown);
+        create(L"BUTTON", strings.pinRemove, WS_TABSTOP | BS_PUSHBUTTON, pinRemove);
+        create(L"BUTTON", strings.pinInstalledApp, WS_TABSTOP | BS_PUSHBUTTON, pinInstalledApp);
+        create(L"STATIC", strings.pinnedHint, SS_LEFT, pinnedHint);
+        UpdatePinnedSettings(true);
+        break;
+    }
+    case 7: {
+        const auto& text = SearchTexts(language_);
+        create(L"BUTTON", text.enable, WS_TABSTOP | BS_AUTOCHECKBOX, quickEnable);
+        create(L"BUTTON", text.clipboardEnable, WS_TABSTOP | BS_AUTOCHECKBOX, quickClipboard);
+        for (const int id : {quickHotkeyLabel, quickHotkeyValue, quickLayoutLabel, quickLayoutHint, quickWidthLabel})
+            create(L"STATIC", L"", SS_LEFT, id);
+        for (const int id : {quickTry, quickChange, quickVertical, quickHorizontal})
+            create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, id);
+        addTrackbar(quickWidthTrack, text.windowWidth, minSearchWidth, maxSearchWidth, 10);
+        for (const int id : {quickWidthValue, quickThemeLabel, quickStatus, quickFolderPath})
+            create(L"STATIC", L"", SS_LEFT, id);
+        for (const int id : {quickThemeSystem, quickThemeLight, quickThemeDark, quickFolder, quickClearFolder, quickRefresh})
+            create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, id);
+        UpdateQuickSearchSettings();
+        break;
+    }
+    default:
+        throw std::runtime_error("Unknown settings page");
+    }
+}
+
+void App::DestroySettingsPageControls() {
+    recordingSearchHotkey_ = false;
+    if (settingsIcons_) settingsIcons_->Clear();
+    for (const HWND control : settingsPageControls_) {
+        if (IsWindow(control)) DestroyWindow(control);
+    }
+    settingsPageControls_.clear();
+    settingsPins_.clear();
+    showingInstalledApps_ = false;
+}
+
+void App::LayoutSettings(HWND window) {
+    RECT client{};
+    GetClientRect(window, &client);
+    const int dpi = static_cast<int>(GetDpiForWindow(window));
+    const int width = MulDiv(client.right, 96, dpi);
+    const int height = MulDiv(client.bottom, 96, dpi);
+    const auto place = [&](int id, int x, int y, int w, int h) {
+        const HWND control = Control(window, id);
+        if (control) SetWindowPos(control, nullptr, Pixel(window, x), Pixel(window, y),
+            Pixel(window, w), Pixel(window, h), SWP_NOACTIVATE | SWP_NOZORDER);
+    };
+    for (int row = 0; row < static_cast<int>(std::size(navigationOrder)); ++row) {
+        const int y = 14 + row * 36 + (navigationOrder[row] == 4 ? 8 : 0);
+        place(tabDock + navigationOrder[row], 8, y, settingsTheme::sidebarWidth - 16, 32);
+    }
+    const int contentLeft = settingsTheme::sidebarWidth + settingsTheme::contentInset;
+    const int contentWidth = width - contentLeft - settingsTheme::contentInset;
+    const int right = contentLeft + contentWidth;
+    const int controlWidth = 254;
+    const int controlLeft = right - controlWidth;
+    const bool headerAction = settingsPage_ == 1 || settingsPage_ == 7 || (settingsPage_ == 6 && !showingInstalledApps_);
+    place(pageTitle, contentLeft, 12, contentWidth - (headerAction ? 168 : 0), 32);
+    const auto sliderRow = [&](int label, int track, int value, int y) {
+        place(label, contentLeft, y, controlLeft - contentLeft - 8, 28);
+        place(track, controlLeft, y + 2, controlWidth - 64, 24);
+        place(value, right - 56, y, 56, 28);
+    };
+    const auto switchRow = [&](int id, int y) {
+        place(id, contentLeft, y, contentWidth, 28);
+    };
+    const auto choices = [&](int first, int count, int y) {
+        const int gap = 4;
+        const int available = controlWidth - (count - 1) * gap;
+        for (int i = 0; i < count; ++i) {
+            const int from = available * i / count;
+            const int to = available * (i + 1) / count;
+            place(first + i, controlLeft + from + i * gap, y, to - from, 28);
+        }
+    };
+    switch (settingsPage_) {
+    case 0:
+        sliderRow(sizeLabel, sizeTrack, sizeValue, 56);
+        switchRow(autoHideCheck, 96);
+        switchRow(hideTaskbarCheck, 136);
+        place(hideTaskbarHint, contentLeft, 165, contentWidth, 20);
+        place(systemItemsLabel, contentLeft, 212, contentWidth, 22);
+        switchRow(showSettingsCheck, 240);
+        switchRow(showDesktopCheck, 280);
+        break;
+    case 1: {
+        place(resetButton, right - 154, 14, 154, 28);
+        sliderRow(opacityLabel, opacityTrack, opacityValue, 56);
+        sliderRow(borderOpacityLabel, borderOpacityTrack, borderOpacityValue, 96);
+        sliderRow(radiusLabel, radiusTrack, radiusValue, 136);
+        place(materialLabel, contentLeft, 176, 150, 28);
+        choices(materialSolid, 3, 176);
+        place(colorLabel, contentLeft, 216, 150, 28);
+        // A combo's height includes its popup; its visible field follows the font.
+        place(colorCombo, right - 306, 218, 132, 208);
+        place(customColorButton, right - 166, 216, 166, 28);
+        place(languageLabel, contentLeft, 270, 150, 28);
+        choices(languageEnglish, 2, 270);
+        break;
+    }
+    case 4:
+        place(aboutText, contentLeft, 106, contentWidth, 96);
+        place(helpButton, contentLeft, 58, 138, 28);
+        place(resourceButton, contentLeft + 146, 58, 158, 28);
+        place(updateButton, contentLeft, 212, 188, 28);
+        place(updateStatusText, contentLeft, 250, contentWidth, 52);
+        break;
+    case 5:
+        place(monitorLabel, contentLeft, 56, controlLeft - contentLeft - 8, 28);
+        place(monitorCombo, controlLeft, 58, controlWidth, 180);
+        switchRow(followMouseMonitorCheck, 96);
+        place(followMouseMonitorHint, contentLeft, 125, contentWidth, 32);
+        switchRow(fullscreenCheck, 165);
+        switchRow(showTrayIconCheck, 219);
+        break;
+    case 6: {
+        place(addAppsButton, right - 140, showingInstalledApps_ ? 53 : 14, 140, 28);
+        place(scanInstalledApps, right - 270, 53, 122, 28);
+        place(backToPinnedApps, contentLeft, 53, 152, 28);
+        place(scanSource, contentLeft, 83, contentWidth, 22);
+        place(installedAppSearchLabel, contentLeft, 109, 80, 28);
+        place(installedAppSearch, contentLeft + 86, 109, contentWidth - 86, 28);
+        const int listTop = showingInstalledApps_ ? scannedListTop : pinnedListTop;
+        place(pinnedList, contentLeft + 1, listTop, contentWidth - 2, appListBottom - listTop);
+        place(pinMoveUp, contentLeft, 383, 88, 28);
+        place(pinMoveDown, contentLeft + 96, 383, 88, 28);
+        place(pinRemove, right - 116, 383, 116, 28);
+        place(pinInstalledApp, right - 160, 383, 160, 28);
+        place(pinnedHint, contentLeft, 413, contentWidth, 20);
+        for (const int id : {backToPinnedApps, scanSource, installedAppSearchLabel, installedAppSearch, pinInstalledApp}) {
+            ShowWindow(Control(window, id), showingInstalledApps_ ? SW_SHOW : SW_HIDE);
+        }
+        ShowWindow(Control(window, scanInstalledApps), showingInstalledApps_ ? SW_SHOW : SW_HIDE);
+        for (const int id : {pinMoveUp, pinMoveDown, pinRemove}) {
+            ShowWindow(Control(window, id), showingInstalledApps_ ? SW_HIDE : SW_SHOW);
+        }
+        break;
+    }
+    case 7:
+        place(quickTry, right - 108, 14, 108, 28);
+        switchRow(quickEnable, 56);
+        switchRow(quickClipboard, 120);
+        place(quickHotkeyLabel, contentLeft, 92, 105, 28);
+        place(quickHotkeyValue, contentLeft + 111, 94, contentWidth - 305, 24);
+        place(quickChange, right - 184, 92, 184, 28);
+        place(quickLayoutLabel, contentLeft, 163, 150, 28);
+        choices(quickVertical, 2, 163);
+        place(quickLayoutHint, contentLeft, 192, contentWidth, 34);
+        sliderRow(quickWidthLabel, quickWidthTrack, quickWidthValue, 235);
+        place(quickThemeLabel, contentLeft, 274, 150, 28);
+        place(quickThemeSystem, controlLeft, 274, 106, 28);
+        place(quickThemeLight, right - 140, 274, 68, 28);
+        place(quickThemeDark, right - 68, 274, 68, 28);
+        place(quickStatus, contentLeft + 145, quickSourcesTop, contentWidth - 145, 22);
+        place(quickFolderPath, contentLeft, quickSourcesTop + 22, contentWidth, 22);
+        place(quickFolder, contentLeft, quickSourcesTop + 49, 152, 28);
+        place(quickClearFolder, contentLeft + 160, quickSourcesTop + 49, 110, 28);
+        place(quickRefresh, right - 116, quickSourcesTop + 49, 116, 28);
+        break;
+    }
+    place(feedbackText, contentLeft, height - 26, contentWidth, 22);
+}
+
+void App::PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect* clip) {
+    RECT client{};
+    GetClientRect(window, &client);
+    const float scale = static_cast<float>(GetDpiForWindow(window)) / 96;
+    const float width = static_cast<float>(client.right) / scale;
+    const float height = static_cast<float>(client.bottom) / scale;
+    const float sidebar = static_cast<float>(settingsTheme::sidebarWidth);
+    const float contentLeft = sidebar + settingsTheme::contentInset;
+    const float contentRight = width - settingsTheme::contentInset;
+    const auto border = glass::Color(settingsTheme::panelBorder);
+    const auto muted = glass::Color(settingsTheme::muted);
+    const bool chinese = language_ == Language::Chinese;
+    canvas.Clear(glass::Color(settingsTheme::panelBackground));
+    if (!clip || clip->left < sidebar) {
+        canvas.Fill(D2D1::RectF(0, 0, sidebar, height), glass::Color(settingsTheme::panelSidebar));
+        canvas.Line(sidebar - 0.5f, 0, sidebar - 0.5f, height, border);
+        canvas.Line(16, 196, sidebar - 16, 196, border);
+    }
+    const auto divider = [&](float y) {
+        if (clip && (clip->bottom < y - 1 || clip->top > y + 1 || clip->right < contentLeft)) return;
+        canvas.Line(contentLeft, y + 0.5f, contentRight, y + 0.5f, border);
+    };
+    const auto section = [&](float y, const wchar_t* en, const wchar_t* zh) {
+        if (clip && (clip->bottom < y || clip->top > y + 22 || clip->right < contentLeft)) return;
+        canvas.Text(chinese ? zh : en, D2D1::RectF(contentLeft, y, contentRight, y + 22), muted, glass::Font::Section);
+    };
+    divider(48);
+    switch (settingsPage_) {
+    case 0:
+        divider(200);
+        break;
+    case 1:
+        divider(257);
+        break;
+    case 5:
+        divider(206);
+        break;
+    case 6: {
+        const float top = static_cast<float>(showingInstalledApps_ ? scannedListTop : pinnedListTop);
+        if (!clip || (clip->bottom >= top - 2 && clip->top <= appListBottom + 2 && clip->right >= contentLeft)) {
+            canvas.Rim(D2D1::RectF(contentLeft + 0.5f, top - 0.5f, contentRight - 0.5f, appListBottom + 0.5f), 2, border);
+        }
+        break;
+    }
+    case 7:
+        divider(152);
+        divider(319);
+        section(quickSourcesTop, L"Application sources", L"应用来源");
+        break;
+    }
+}
+
+void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
+    const HWND control = item.window;
+    const int id = GetDlgCtrlID(control);
+    const UINT dpi = GetDpiForWindow(window);
+    const float scale = static_cast<float>(dpi) / 96;
+    const float width = static_cast<float>(item.rectangle.right - item.rectangle.left) / scale;
+    const float height = static_cast<float>(item.rectangle.bottom - item.rectangle.top) / scale;
+    POINT origin{};
+    MapWindowPoints(control, window, &origin, 1);
+    const int length = GetWindowTextLengthW(control);
+    std::wstring label(static_cast<std::size_t>(length) + 1, L'\0');
+    GetWindowTextW(control, label.data(), length + 1);
+    label.resize(static_cast<std::size_t>(length));
+    wchar_t className[64]{};
+    GetClassNameW(control, className, 64);
+    const bool slider = id == sizeTrack || id == opacityTrack || id == borderOpacityTrack || id == radiusTrack || id == quickWidthTrack;
+    const bool toggle = id == autoHideCheck || id == hideTaskbarCheck ||
+        id == showSettingsCheck || id == showDesktopCheck || id == fullscreenCheck || id == showTrayIconCheck ||
+        id == followMouseMonitorCheck || id == quickEnable || id == quickClipboard;
+    const bool checked = toggle && SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    RECT channel{}, thumb{};
+    if (slider) {
+        SendMessageW(control, TBM_GETCHANNELRECT, 0, reinterpret_cast<LPARAM>(&channel));
+        SendMessageW(control, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
+    }
+    glass::Canvas canvas(item.dc, item.rectangle, dpi);
+    canvas.Translate(-static_cast<float>(origin.x) / scale, -static_cast<float>(origin.y) / scale);
+    const Rect clip{static_cast<float>(origin.x) / scale, static_cast<float>(origin.y) / scale,
+        static_cast<float>(origin.x) / scale + width, static_cast<float>(origin.y) / scale + height};
+    PaintSettingsBackground(canvas, window, &clip);
+    canvas.Translate(0, 0);
+    const bool disabled = (item.state & ODS_DISABLED) != 0;
+    const bool pressed = (item.state & ODS_SELECTED) != 0;
+    const bool hovered = glass::Hovered(control);
+    const bool focused = (item.state & ODS_FOCUS) && !(item.state & ODS_NOFOCUSRECT);
+    const auto text = glass::Color(disabled ? settingsTheme::muted : settingsTheme::text);
+    const auto accent = glass::Color(settingsTheme::accent);
+    const auto border = glass::Color(settingsTheme::panelControlBorder);
+    const auto hover = glass::Color(settingsTheme::panelHover);
+    const auto pressedFill = glass::Color(settingsTheme::panelPressed);
+    const auto card = glass::Color(settingsTheme::panelCard);
+    const auto track = glass::Color(settingsTheme::panelTrack);
+    const auto knob = glass::Color(settingsTheme::panelKnob);
+    const auto bounds = D2D1::RectF(1, 1, width - 1, height - 1);
+    if (_wcsicmp(className, L"STATIC") == 0) {
+        const bool muted = id == scanSource || id == hideTaskbarHint || id == feedbackText || id == followMouseMonitorHint ||
+            id == pinnedHint || id == quickStatus || id == quickLayoutHint || id == quickFolderPath;
+        const bool value = id == sizeValue || id == opacityValue || id == borderOpacityValue || id == radiusValue || id == quickWidthValue;
+        const bool shortcut = id == quickHotkeyValue;
+        const bool section = id == systemItemsLabel;
+        if (shortcut) canvas.Round(bounds, 5, glass::Color(settingsTheme::panelSidebar));
+        canvas.Text(label, D2D1::RectF(shortcut ? 8.0f : 0.0f, 0, shortcut ? width - 8 : width, height),
+            muted || section ? glass::Color(settingsTheme::muted) : text,
+            id == pageTitle ? glass::Font::Title : section || value || shortcut ? glass::Font::Section :
+                muted ? glass::Font::Detail : glass::Font::Body,
+            value || id == quickStatus ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING,
+            id == aboutText || id == followMouseMonitorHint || id == feedbackText || id == quickLayoutHint || id == updateStatusText);
+        return;
+    }
+    if (slider) {
+        const float left = static_cast<float>(channel.left) / scale;
+        const float right = static_cast<float>(channel.right) / scale;
+        const float x = static_cast<float>(thumb.left + thumb.right) / (2 * scale);
+        const float y = static_cast<float>(thumb.top + thumb.bottom) / (2 * scale);
+        canvas.Round(D2D1::RectF(left, y - 2, right, y + 2), 2, track);
+        canvas.Round(D2D1::RectF(left, y - 2, std::max(left, x), y + 2), 2, accent);
+        canvas.Circle(x, y, hovered ? 9.5f : 9, settingsTheme::highContrast ? glass::Color(settingsTheme::panelBackground) : knob);
+        canvas.Rim(D2D1::RectF(x - 8.5f, y - 8.5f, x + 8.5f, y + 8.5f), 8.5f, hovered ? accent : border);
+        if (focused) canvas.Rim(D2D1::RectF(x - 11, y - 11, x + 11, y + 11), 11, settingsTheme::focusRing, 1.5f);
+        return;
+    }
+    if (toggle) {
+        const float switchWidth = 36.0f;
+        const float switchHeight = 20.0f;
+        const float right = width - 3;
+        const float left = right - switchWidth;
+        const float top = (height - switchHeight) * 0.5f;
+        canvas.Text(label, D2D1::RectF(0, 0, left - 12, height), text);
+        canvas.Round(D2D1::RectF(left, top, right, top + switchHeight), switchHeight * 0.5f,
+            disabled ? track : checked ? accent : pressed ? pressedFill : track);
+        const float radius = switchHeight * 0.5f - 2;
+        const float x = checked ? right - switchHeight * 0.5f : left + switchHeight * 0.5f;
+        canvas.Circle(x, height * 0.5f, radius, settingsTheme::highContrast && !checked ? glass::Color(settingsTheme::panelBackground) : knob);
+        if (hovered) canvas.Rim(D2D1::RectF(left, top, right, top + switchHeight), switchHeight * 0.5f, border);
+        if (focused) canvas.Rim(D2D1::RectF(left - 2, top - 2, right + 2, top + switchHeight + 2),
+            switchHeight * 0.5f + 2, settingsTheme::focusRing, 1.5f);
+        return;
+    }
+    if (id == colorCombo || id == monitorCombo) {
+        canvas.Round(bounds, 6, disabled ? glass::Color(settingsTheme::panelSidebar) : pressed ? pressedFill : hovered ? hover : card);
+        canvas.Rim(bounds, 6, focused ? settingsTheme::focusRing : border);
+        canvas.Text(label, D2D1::RectF(12, 0, width - 34, height), text);
+        canvas.Line(width - 22, height * 0.5f - 2, width - 18, height * 0.5f + 2, text, 1.5f);
+        canvas.Line(width - 18, height * 0.5f + 2, width - 14, height * 0.5f - 2, text, 1.5f);
+        return;
+    }
+    const bool tab = id >= tabDock && id <= tabQuickSearch;
+    const bool language = id == languageEnglish || id == languageChinese;
+    const bool material = id >= materialSolid && id <= materialClear;
+    const bool selectedLayout = id == (searchHorizontal_ ? quickHorizontal : quickVertical);
+    const bool searchTheme = id >= quickThemeSystem && id <= quickThemeDark;
+    const bool selected = selectedLayout || (searchTheme && id - quickThemeSystem == static_cast<int>(searchTheme_)) ||
+        (material ? id - materialSolid == static_cast<int>(appearance_.material) : tab ? id - tabDock == settingsPage_ : language &&
+        ((id == languageEnglish && language_ == Language::English) || (id == languageChinese && language_ == Language::Chinese)));
+    const bool segmented = language || material || searchTheme || id == quickVertical || id == quickHorizontal;
+    const bool primary = id == addAppsButton || id == pinInstalledApp;
+    const float radius = 6;
+    auto fill = disabled ? glass::Color(settingsTheme::panelSidebar) : pressed ? pressedFill :
+        primary ? accent : selected ? glass::Color(settingsTheme::panelSelection) : hovered ? hover :
+        tab ? glass::Color(settingsTheme::panelSidebar) : card;
+    auto labelColor = disabled ? text : primary && !pressed ? knob : selected ? glass::Color(settingsTheme::panelSelectedText) : text;
+    if (settingsTheme::highContrast && !disabled && (selected || primary || pressed)) {
+        labelColor = glass::Color(settingsTheme::panelSelectedText);
+    }
+    if (id == customColorButton) {
+        fill = glass::Color(appearance_.background);
+        const float luminance = 0.2126f * static_cast<float>(GetRValue(appearance_.background)) +
+            0.7152f * static_cast<float>(GetGValue(appearance_.background)) + 0.0722f * static_cast<float>(GetBValue(appearance_.background));
+        labelColor = glass::Color(luminance < 120 ? settingsTheme::lightSwatchText : settingsTheme::darkSwatchText);
+    }
+    canvas.Round(bounds, radius, fill);
+    if (!tab && (!segmented || settingsTheme::highContrast)) canvas.Rim(bounds, radius, primary && !disabled ? accent : border);
+    if (segmented && !selected && !pressed && !hovered && !settingsTheme::highContrast) {
+        canvas.Round(bounds, radius, glass::Color(settingsTheme::panelSidebar));
+    }
+    if (tab) {
+        if (selected && !settingsTheme::highContrast) canvas.Round(D2D1::RectF(2, 10, 5, height - 10), 1.5f, accent);
+        DrawNavigationSymbol(canvas, id - tabDock, 12, (height - 18) * 0.5f, labelColor);
+        canvas.Text(label, D2D1::RectF(38, 0, width - 8, height), labelColor);
+    } else {
+        canvas.Text(label, bounds, labelColor, segmented || primary ? glass::Font::Section : glass::Font::Body,
+            DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+    if (focused) canvas.Rim(D2D1::RectF(2, 2, width - 2, height - 2), radius, settingsTheme::focusRing, 1.5f);
+}
+
+void App::UpdateSettingsControls() {
+    if (!settingsWindow_) return;
+    UpdateQuickSearchSettings();
+    if (const HWND control = Control(settingsWindow_, followMouseMonitorCheck)) SendMessageW(control, BM_SETCHECK, followMouseMonitor_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    UpdatePinnedSettings();
+    if (const HWND control = Control(settingsWindow_, fullscreenCheck)) SendMessageW(control, BM_SETCHECK, avoidFullscreen_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (const HWND control = Control(settingsWindow_, sizeTrack)) {
+        SendMessageW(control, TBM_SETPOS, TRUE, static_cast<LPARAM>(std::lround(requestedIconSize_)));
+    }
+    if (const HWND control = Control(settingsWindow_, opacityTrack)) {
+        SendMessageW(control, TBM_SETPOS, TRUE, static_cast<LPARAM>(std::lround(appearance_.opacity)));
+    }
+    if (const HWND control = Control(settingsWindow_, borderOpacityTrack)) {
+        SendMessageW(control, TBM_SETPOS, TRUE, static_cast<LPARAM>(std::lround(appearance_.borderOpacity)));
+    }
+    if (const HWND control = Control(settingsWindow_, radiusTrack)) {
+        SendMessageW(control, TBM_SETPOS, TRUE, static_cast<LPARAM>(std::lround(appearance_.cornerRadius)));
+    }
+    const auto size = std::to_wstring(static_cast<int>(std::lround(requestedIconSize_))) + L" DIP";
+    const auto opacity = std::to_wstring(static_cast<int>(std::lround(appearance_.opacity))) + L"%";
+    const auto borderOpacity = std::to_wstring(static_cast<int>(std::lround(appearance_.borderOpacity))) + L"%";
+    const auto radius = std::to_wstring(static_cast<int>(std::lround(appearance_.cornerRadius))) + L" DIP";
+    if (const HWND control = Control(settingsWindow_, sizeValue)) SetWindowTextW(control, size.c_str());
+    if (const HWND control = Control(settingsWindow_, opacityValue)) SetWindowTextW(control, opacity.c_str());
+    if (const HWND control = Control(settingsWindow_, borderOpacityValue)) SetWindowTextW(control, borderOpacity.c_str());
+    if (const HWND control = Control(settingsWindow_, radiusValue)) SetWindowTextW(control, radius.c_str());
+    if (const HWND control = Control(settingsWindow_, autoHideCheck)) {
+        SendMessageW(control, BM_SETCHECK, autoHide_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    if (const HWND control = Control(settingsWindow_, hideTaskbarCheck)) {
+        SendMessageW(control, BM_SETCHECK, hideWindowsTaskbar_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    if (const HWND control = Control(settingsWindow_, showSettingsCheck)) {
+        SendMessageW(control, BM_SETCHECK, showSettings_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    if (const HWND control = Control(settingsWindow_, showDesktopCheck)) {
+        SendMessageW(control, BM_SETCHECK, showDesktop_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    if (const HWND control = Control(settingsWindow_, showTrayIconCheck)) {
+        SendMessageW(control, BM_SETCHECK, showTrayIcon_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    int index = static_cast<int>(std::size(backgroundPresets));
+    for (std::size_t i = 0; i < std::size(backgroundPresets); ++i) {
+        if (appearance_.background == backgroundPresets[i]) index = static_cast<int>(i);
+    }
+    if (const HWND control = Control(settingsWindow_, colorCombo)) SendMessageW(control, CB_SETCURSEL, index, 0);
+    const auto colorLabelText = std::wstring(Texts(language_).customColorLabel) + L"   " + HexColor(appearance_.background);
+    if (const HWND control = Control(settingsWindow_, customColorButton)) {
+        SetWindowTextW(control, colorLabelText.c_str());
+        InvalidateRect(control, nullptr, FALSE);
+    }
+    if (const HWND control = Control(settingsWindow_, languageEnglish)) InvalidateRect(control, nullptr, FALSE);
+    if (const HWND control = Control(settingsWindow_, languageChinese)) InvalidateRect(control, nullptr, FALSE);
+}
+
+void App::ChooseApplicationDirectory() {
+    if (installedAppScan_) return;
+    const auto& strings = Texts(language_);
+    Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
+    Check(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(picker.GetAddressOf())), "Create directory picker");
+    FILEOPENDIALOGOPTIONS options{};
+    Check(picker->GetOptions(&options), "Directory picker options");
+    Check(picker->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+        FOS_NOCHANGEDIR | FOS_DONTADDTORECENT), "Directory picker options");
+    Check(picker->SetTitle(strings.chooseScanDirectoryTitle), "Directory picker title");
+    if (!installedAppScanDirectory_.empty()) {
+        Microsoft::WRL::ComPtr<IShellItem> folder;
+        if (SUCCEEDED(SHCreateItemFromParsingName(installedAppScanDirectory_.c_str(), nullptr,
+            IID_PPV_ARGS(folder.GetAddressOf())))) picker->SetFolder(folder.Get());
+    }
+    const HRESULT selected = picker->Show(settingsWindow_);
+    if (selected == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
+    Check(selected, "Choose application directory");
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    Check(picker->GetResult(item.GetAddressOf()), "Selected application directory");
+    PWSTR path = nullptr;
+    Check(item->GetDisplayName(SIGDN_FILESYSPATH, &path), "Application directory path");
+    const std::filesystem::path directory(path);
+    CoTaskMemFree(path);
+    StartInstalledAppScan(directory);
+}
+
+void App::StartInstalledAppScan(const std::filesystem::path& directory) {
+    if (installedAppScan_) return;
+    if (directory != installedAppScanDirectory_) {
+        installedApps_.clear();
+        installedAppSearchKeys_.clear();
+    }
+    auto scan = std::make_shared<InstalledAppScan>();
+    // The worker owns only its result state. It never touches an HWND or App,
+    // so changing pages or closing settings during a scan is safe.
+    installedAppScanThread_ = std::jthread([scan, directory](std::stop_token cancel) {
+        const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        try {
+            if (FAILED(initialized)) throw std::runtime_error("Cannot initialize application scan");
+            scan->entries = directory.empty() ? ScanInstalledApplications(cancel) : ScanApplicationDirectory(directory, cancel);
+        } catch (...) {
+            scan->failed = true;
+        }
+        if (cancel.stop_requested()) {
+            scan->cancelled = true;
+            scan->entries.clear();
+            scan->failed = false;
+        }
+        if (SUCCEEDED(initialized)) CoUninitialize();
+        scan->finished.store(true, std::memory_order_release);
+    });
+    installedAppScan_ = std::move(scan);
+    installedAppScanDirectory_ = directory;
+    if (!SetTimer(settingsWindow_, installedAppScanTimer, 100, nullptr)) {
+        installedAppScanThread_.request_stop();
+        installedAppScanThread_.detach();
+        installedAppScan_.reset();
+        throw std::runtime_error("Cannot start application scan timer");
+    }
+    showingInstalledApps_ = true;
+    installedAppScanFailed_ = false;
+    installedAppScanCancelled_ = false;
+    installedAppScanCancelRequested_ = false;
+    SetWindowTextW(Control(settingsWindow_, installedAppSearch), L"");
+    UpdateInstalledApplications();
+    LayoutSettings(settingsWindow_);
+    UpdateSettingsPage();
+}
+
+void App::FinishInstalledAppScan() {
+    if (!installedAppScan_ || !installedAppScan_->finished.load(std::memory_order_acquire)) return;
+    KillTimer(settingsWindow_, installedAppScanTimer);
+    const bool cancelled = installedAppScan_->cancelled;
+    if (!cancelled) installedApps_ = std::move(installedAppScan_->entries);
+    installedAppScanFailed_ = installedAppScan_->failed;
+    installedAppScanCancelled_ = cancelled;
+    installedAppScanCancelRequested_ = false;
+    installedAppScan_.reset();
+    if (installedAppScanThread_.joinable()) installedAppScanThread_.join();
+    if (!cancelled) {
+        installedAppSearchKeys_.clear();
+        installedAppSearchKeys_.reserve(installedApps_.size());
+        for (const auto& entry : installedApps_) installedAppSearchKeys_.push_back(InstalledAppSearchKey(entry));
+    }
+    if (showingInstalledApps_) UpdateInstalledApplications();
+    else if (settingsPage_ == 6) UpdatePinnedSelection();
+}
+
+void App::CancelInstalledAppScan() {
+    if (!installedAppScan_ || installedAppScanCancelRequested_) return;
+    installedAppScanCancelRequested_ = true;
+    installedAppScanThread_.request_stop();
+    UpdatePinnedSelection();
+}
+
+void App::UpdateInstalledApplications() {
+    if (!settingsWindow_ || !showingInstalledApps_) return;
+    const HWND list = Control(settingsWindow_, pinnedList);
+    const HWND search = Control(settingsWindow_, installedAppSearch);
+    if (!list || !search) return;
+    const auto selected = static_cast<std::size_t>(SendMessageW(list, LB_GETCURSEL, 0, 0));
+    std::optional<LaunchEntry> previous;
+    if (selected < settingsPins_.size()) previous = settingsPins_[selected];
+    const auto top = SendMessageW(list, LB_GETTOPINDEX, 0, 0);
+    std::wstring query(static_cast<std::size_t>(GetWindowTextLengthW(search)) + 1, L'\0');
+    GetWindowTextW(search, query.data(), static_cast<int>(query.size()));
+    query.resize(wcslen(query.c_str()));
+    query = PathKey(query);
+    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    settingsPins_.clear();
+    int selection = 0;
+    for (std::size_t i = 0; i < installedApps_.size(); ++i) {
+        const auto& entry = installedApps_[i];
+        if (!query.empty() && (i >= installedAppSearchKeys_.size() ||
+            installedAppSearchKeys_[i].find(query) == std::wstring::npos)) continue;
+        if (previous && SameLaunch(*previous, entry)) selection = static_cast<int>(settingsPins_.size());
+        settingsPins_.push_back(entry);
+        SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(entry.label.c_str()));
+    }
+    if (!settingsPins_.empty()) {
+        SendMessageW(list, LB_SETCURSEL, selection, 0);
+        if (previous && selection > 0) SendMessageW(list, LB_SETTOPINDEX, top, 0);
+    }
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(list, nullptr, TRUE);
+    UpdatePinnedSelection();
+}
+
+void App::PinInstalledApplication() {
+    if (!showingInstalledApps_ || installedAppScan_) return;
+    const HWND list = Control(settingsWindow_, pinnedList);
+    const auto selected = static_cast<std::size_t>(SendMessageW(list, LB_GETCURSEL, 0, 0));
+    if (selected >= settingsPins_.size()) return;
+    const auto entry = settingsPins_[selected];
+    if (std::any_of(pins_.begin(), pins_.end(), [&](const LaunchEntry& pin) {
+        return SameInstalledApplication(pin, entry);
+    })) return;
+    if (dragEntry_) EndDrag(true);
+    auto next = pins_;
+    const auto recycle = std::find_if(next.begin(), next.end(), IsRecycleBin);
+    if (!InsertUserPin(next, entry, static_cast<std::size_t>(recycle - next.begin()))) {
+        UpdatePinnedSelection();
+        return;
+    }
+    SavePins(configPath_.parent_path() / L"pins.ini", next);
+    pins_ = std::move(next);
+    RefreshApplications();
+    UpdatePinnedSelection();
+    InvalidateRect(list, nullptr, FALSE);
+    SetWindowTextW(Control(settingsWindow_, feedbackText), L"");
+}
+
+void App::UpdatePinnedSelection() {
+    if (!settingsWindow_) return;
+    const HWND list = Control(settingsWindow_, pinnedList);
+    if (!list) return;
+    const auto selected = static_cast<std::size_t>(SendMessageW(list, LB_GETCURSEL, 0, 0));
+    const auto& strings = Texts(language_);
+    SetWindowTextW(Control(settingsWindow_, scanInstalledApps), installedAppScan_ ?
+        (installedAppScanCancelRequested_ ? strings.cancelingInstalledAppScan : strings.cancelInstalledAppScan) :
+        strings.rescanInstalledApps);
+    EnableWindow(Control(settingsWindow_, scanInstalledApps), !installedAppScanCancelRequested_);
+    EnableWindow(Control(settingsWindow_, addAppsButton), !installedAppScan_);
+    if (showingInstalledApps_) {
+        const bool alreadyPinned = selected < settingsPins_.size() && std::any_of(pins_.begin(), pins_.end(), [&](const LaunchEntry& pin) {
+            return SameInstalledApplication(pin, settingsPins_[selected]);
+        });
+        const bool full = pins_.size() >= maximumPinnedItems;
+        EnableWindow(Control(settingsWindow_, pinInstalledApp), !installedAppScan_ && selected < settingsPins_.size() && !alreadyPinned && !full);
+        SetWindowTextW(Control(settingsWindow_, pinInstalledApp), alreadyPinned ? strings.appAlreadyPinned : strings.pinInstalledApp);
+        std::wstring hint;
+        if (installedAppScan_) hint = strings.scanningInstalledApps;
+        else if (installedAppScanCancelled_) hint = strings.installedAppsScanCancelled;
+        else if (installedAppScanFailed_) hint = strings.installedAppsScanFailed;
+        else if (installedApps_.empty()) hint = strings.installedAppsEmpty;
+        else if (settingsPins_.empty()) hint = strings.installedAppsNoMatches;
+        else hint = std::to_wstring(settingsPins_.size()) + L" / " + std::to_wstring(installedApps_.size()) + L" " +
+            strings.installedAppsFound + L"  ·  " + (full ? strings.pinnedAppsFull : strings.installedAppsHint);
+        SetWindowTextW(Control(settingsWindow_, pinnedHint), hint.c_str());
+        return;
+    }
+    const bool editable = selected < settingsPins_.size() && !IsProtectedPin(settingsPins_[selected]);
+    EnableWindow(Control(settingsWindow_, pinMoveUp), editable && selected > 0 && !IsProtectedPin(settingsPins_[selected - 1]));
+    EnableWindow(Control(settingsWindow_, pinMoveDown), editable && selected + 1 < settingsPins_.size() && !IsProtectedPin(settingsPins_[selected + 1]));
+    EnableWindow(Control(settingsWindow_, pinRemove), editable);
+    const wchar_t* hint = selected < settingsPins_.size() && IsRecycleBin(settingsPins_[selected]) ? strings.recyclePinHint :
+        selected < settingsPins_.size() && IsProtectedPin(settingsPins_[selected]) ? strings.systemPinHint : strings.pinnedHint;
+    const auto status = std::to_wstring(settingsPins_.size()) + L" " + strings.pinnedCount + L"  ·  " + hint;
+    SetWindowTextW(Control(settingsWindow_, pinnedHint), status.c_str());
+}
+
+void App::UpdatePinnedSettings(bool force) {
+    if (!settingsWindow_) return;
+    const HWND list = Control(settingsWindow_, pinnedList);
+    if (list && showingInstalledApps_) {
+        if (force) UpdateInstalledApplications();
+        else { UpdatePinnedSelection(); InvalidateRect(list, nullptr, FALSE); }
+        return;
+    }
+    if (!list || (!force && settingsPins_ == pins_)) return;
+    const int previousIndex = static_cast<int>(SendMessageW(list, LB_GETCURSEL, 0, 0));
+    const auto top = SendMessageW(list, LB_GETTOPINDEX, 0, 0);
+    std::optional<LaunchEntry> selected;
+    if (previousIndex >= 0 && static_cast<std::size_t>(previousIndex) < settingsPins_.size()) selected = settingsPins_[previousIndex];
+    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    settingsPins_ = pins_;
+    const auto& strings = Texts(language_);
+    int selection = previousIndex;
+    for (std::size_t i = 0; i < settingsPins_.size(); ++i) {
+        const auto& entry = settingsPins_[i];
+        const auto* label = IsSettingsEntry(entry) ? strings.systemSettingsName : IsShowDesktopEntry(entry) ? strings.showDesktopAction :
+            IsRecycleBin(entry) ? strings.recycleName : entry.label.c_str();
+        SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+        if (selected && SameLaunch(*selected, entry)) selection = static_cast<int>(i);
+    }
+    if (selection < 0) {
+        const auto first = std::find_if(settingsPins_.begin(), settingsPins_.end(), [](const LaunchEntry& entry) { return !IsProtectedPin(entry); });
+        selection = first == settingsPins_.end() ? 0 : static_cast<int>(first - settingsPins_.begin());
+    }
+    if (!settingsPins_.empty()) {
+        SendMessageW(list, LB_SETTOPINDEX, top, 0);
+        SendMessageW(list, LB_SETCURSEL, std::min(selection, static_cast<int>(settingsPins_.size()) - 1), 0);
+    }
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(list, nullptr, TRUE);
+    UpdatePinnedSelection();
+}
+
+void App::ManageSelectedPin(int direction) {
+    if (showingInstalledApps_) return;
+    if (dragEntry_) EndDrag(true);
+    const HWND list = Control(settingsWindow_, pinnedList);
+    if (!list) return;
+    const auto selected = static_cast<std::size_t>(SendMessageW(list, LB_GETCURSEL, 0, 0));
+    if (selected >= settingsPins_.size() || IsProtectedPin(settingsPins_[selected])) return;
+    const auto entry = settingsPins_[selected];
+    auto next = pins_;
+    const auto found = std::find_if(next.begin(), next.end(), [&](const LaunchEntry& pin) { return SameLaunch(pin, entry); });
+    if (found == next.end()) { UpdatePinnedSettings(); return; }
+    const auto index = static_cast<std::size_t>(found - next.begin());
+    if (direction == 0) next.erase(found);
+    else {
+        if ((direction < 0 && index == 0) || (direction > 0 && index + 1 >= next.size())) return;
+        if (!MoveUserPin(next, entry, direction < 0 ? index - 1 : index + 1)) return;
+    }
+    SavePins(configPath_.parent_path() / L"pins.ini", next);
+    pins_ = std::move(next);
+    RefreshApplications();
+    SetWindowTextW(Control(settingsWindow_, feedbackText), L"");
+}
+
+void App::PaintPinnedRow(HWND window, const DRAWITEMSTRUCT& item) {
+    glass::Canvas canvas(item.hDC, item.rcItem, GetDpiForWindow(window));
+    canvas.Clear(glass::Color(settingsTheme::panelCard));
+    if (item.itemID >= settingsPins_.size()) return;
+    const auto& entry = settingsPins_[item.itemID];
+    const auto& strings = Texts(language_);
+    const float scale = static_cast<float>(GetDpiForWindow(window)) / 96;
+    const float width = static_cast<float>(item.rcItem.right - item.rcItem.left) / scale;
+    const float height = static_cast<float>(item.rcItem.bottom - item.rcItem.top) / scale;
+    const bool selected = (item.itemState & ODS_SELECTED) != 0;
+    const auto text = glass::Color(selected && settingsTheme::highContrast ? settingsTheme::panelSelectedText : settingsTheme::text);
+    const auto muted = selected && settingsTheme::highContrast ? text : glass::Color(settingsTheme::muted);
+    if (selected) canvas.Round(D2D1::RectF(0, 1, width, height - 1), 6, glass::Color(settingsTheme::panelSelection));
+    else if (item.itemID + 1 < settingsPins_.size()) {
+        canvas.Line(48, height - 0.5f, width - 12, height - 0.5f, glass::Color(settingsTheme::panelBorder));
+    }
+    const auto* label = IsSettingsEntry(entry) ? strings.systemSettingsName : IsShowDesktopEntry(entry) ? strings.showDesktopAction :
+        IsRecycleBin(entry) ? strings.recycleName : entry.label.c_str();
+    const bool alreadyPinned = showingInstalledApps_ && std::any_of(pins_.begin(), pins_.end(), [&](const LaunchEntry& pin) {
+        return SameInstalledApplication(pin, entry);
+    });
+    const auto detail = alreadyPinned ? std::wstring(strings.appAlreadyPinned) + L"  |  " + entry.target :
+        std::wstring(IsRecycleBin(entry) ? strings.recyclePinHint : IsProtectedPin(entry) && !entry.destination ? strings.systemPinHint : entry.target.c_str());
+    const int stock = IsRecycleBin(entry) ? SIID_RECYCLER : IsShowDesktopEntry(entry) ? SIID_DESKTOPPC :
+        entry.destination ? SIID_FOLDER : SIID_APPLICATION;
+    const int embeddedResource = IsSettingsEntry(entry) ? IDR_ICON_SETTINGS : IsShowDesktopEntry(entry) ? IDR_ICON_DESKTOP :
+        IsRecycleBin(entry) ? (recycleFull_ ? IDR_ICON_RECYCLE_FULL : IDR_ICON_RECYCLE_BIN) :
+        IsTerminalEntry(entry) ? IDR_ICON_TERMINAL : 0;
+    const IconSpec spec{L"", entry.iconPath.empty() ? entry.target : entry.iconPath, stock, false, entry.iconIndex, embeddedResource};
+    constexpr float iconSize = static_cast<float>(settingsTheme::appIconSize);
+    const auto icon = settingsIcons_ ? settingsIcons_->Get(spec, Pixel(window, settingsTheme::appIconSize)) : nullptr;
+    if (icon && !icon->pixels.empty()) {
+        const float top = (height - iconSize) * 0.5f;
+        canvas.Image(*icon, D2D1::RectF(10, top, 10 + iconSize, top + iconSize));
+    } else {
+        const auto symbolColor = selected ? glass::Color(settingsTheme::panelSelectedText) : muted;
+        DrawNavigationSymbol(canvas, IsProtectedPin(entry) ? 0 : entry.destination ? 2 : 6, 17, (height - 18) * 0.5f, symbolColor);
+    }
+    canvas.Text(label, D2D1::RectF(48, 2, width - 12, 22), text, glass::Font::Emphasis);
+    canvas.Text(detail, D2D1::RectF(48, 22, width - 12, height - 2), muted, glass::Font::Detail);
+    if ((item.itemState & ODS_FOCUS) && !(item.itemState & ODS_NOFOCUSRECT)) {
+        canvas.Rim(D2D1::RectF(1, 2, width - 1, height - 2), 6, settingsTheme::focusRing);
+    }
+}
+
+void App::UpdateSettingsLanguage() {
+    if (!settingsWindow_) return;
+    if (quickSearch_) quickSearch_->SetLanguage(language_);
+    UpdateQuickSearchSettings();
+    const auto& strings = Texts(language_);
+    SetWindowTextW(settingsWindow_, strings.settingsTitle);
+    const auto set = [&](int id, const wchar_t* text) {
+        if (const HWND control = Control(settingsWindow_, id)) SetWindowTextW(control, text);
+    };
+    for (const int i : navigationOrder) {
+        set(tabDock + i, strings.pageNames[i]);
+    }
+    set(sizeLabel, strings.sizeLabel);
+    set(opacityLabel, strings.opacityLabel);
+    set(borderOpacityLabel, strings.borderOpacityLabel);
+    set(radiusLabel, strings.radiusLabel);
+    set(colorLabel, strings.colorLabel);
+    set(languageLabel, strings.languageLabel);
+    set(languageEnglish, strings.languageOptions[0]);
+    set(languageChinese, strings.languageOptions[1]);
+    set(sizeTrack, strings.sizeLabel);
+    set(opacityTrack, strings.opacityLabel);
+    set(borderOpacityTrack, strings.borderOpacityLabel);
+    set(radiusTrack, strings.radiusLabel);
+    set(autoHideCheck, strings.autoHideLabel);
+    set(hideTaskbarCheck, strings.hideTaskbarLabel);
+    set(hideTaskbarHint, strings.hideTaskbarHint);
+    set(systemItemsLabel, strings.systemItemsLabel);
+    set(showSettingsCheck, strings.showSettingsLabel);
+    set(showDesktopCheck, strings.showDesktopLabel);
+    set(monitorLabel, strings.monitorLabel);
+    set(fullscreenCheck, strings.fullscreenLabel);
+    set(showTrayIconCheck, strings.showTrayIconLabel);
+    set(followMouseMonitorCheck, strings.followMouseMonitorLabel);
+    set(followMouseMonitorHint, strings.followMouseMonitorHint);
+    set(materialLabel, strings.materialLabel);
+    set(pinMoveUp, strings.pinMoveUp);
+    set(pinMoveDown, strings.pinMoveDown);
+    set(pinRemove, strings.pinRemove);
+    set(backToPinnedApps, strings.backToPinnedApps);
+    set(installedAppSearchLabel, strings.searchInstalledApps);
+    set(addAppsButton, strings.addAppsButton);
+    UpdatePinnedSettings(true);
+    for (int i = 0; i < 3; ++i) set(materialSolid + i, strings.materialNames[i]);
+    UpdateVersionControls();
+    set(resourceButton, strings.resourceButton);
+    set(helpButton, strings.menuHelp);
+    set(resetButton, strings.resetButton);
+    const HWND colors = Control(settingsWindow_, colorCombo);
+    if (colors) {
+        SendMessageW(colors, CB_RESETCONTENT, 0, 0);
+        for (const auto* name : strings.presetNames) SendMessageW(colors, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+    }
+    UpdateSettingsControls();
+    UpdateSettingsPage();
+}
+
+void App::UpdateVersionControls() {
+    if (!settingsWindow_ || settingsPage_ != 4) return;
+    const bool chinese = language_ == Language::Chinese;
+    const auto about = std::wstring(L"Nuvio " WINDOCK_VERSION_TEXT L"\r\n") + Texts(language_).aboutText;
+    SetWindowTextW(Control(settingsWindow_, aboutText), about.c_str());
+    const auto status = updateStatus_ ? updateStatus_->load() :
+        (UpdatesEnabled() && options_.profileDirectory.empty() ? UpdateStatus::Failed : UpdateStatus::Unavailable);
+    const wchar_t* message = L"";
+    switch (status) {
+    case UpdateStatus::Unavailable:
+#if WINDOCK_PORTABLE
+        message = chinese ? L"更新便携版时，请退出 Nuvio，然后替换 EXE。" : L"To update the portable edition, quit Nuvio and replace the EXE.";
+#else
+        message = chinese ? L"请使用 GitHub Releases 安装包启用自动更新。" : L"Install from GitHub Releases to enable automatic updates.";
+#endif
+        break;
+    case UpdateStatus::Checking:
+        message = chinese ? L"正在检查并下载更新…" : L"Checking for and downloading updates…";
+        break;
+    case UpdateStatus::Current:
+        message = chinese ? L"已是最新稳定版。" : L"You're running the latest stable release.";
+        break;
+    case UpdateStatus::Ready:
+        message = chinese ? L"更新已下载。退出并重新打开 Nuvio 即可安装。" : L"Update downloaded. Quit and reopen Nuvio to install it.";
+        break;
+    case UpdateStatus::Failed:
+        message = chinese ? L"更新检查失败，请稍后重试。" : L"Update check failed. Try again later.";
+        break;
+    }
+    SetWindowTextW(Control(settingsWindow_, updateStatusText), message);
+    const HWND button = Control(settingsWindow_, updateButton);
+    SetWindowTextW(button, chinese ? L"检查更新" : L"Check for updates");
+    EnableWindow(button, status == UpdateStatus::Current || status == UpdateStatus::Failed);
+}
+
+void App::UpdateSettingsPage() {
+    if (!settingsWindow_) return;
+    const auto& strings = Texts(language_);
+    SetWindowTextW(Control(settingsWindow_, pageTitle), strings.pageNames[settingsPage_]);
+    if (showingInstalledApps_) {
+        const auto source = installedAppScanDirectory_.empty() ? std::wstring(strings.startMenuScanSource) :
+            std::wstring(strings.customDirectoryScanSource) + installedAppScanDirectory_.wstring();
+        SetWindowTextW(Control(settingsWindow_, scanSource), source.c_str());
+    }
+    for (const int i : navigationOrder) InvalidateRect(Control(settingsWindow_, tabDock + i), nullptr, FALSE);
+    InvalidateRect(settingsWindow_, nullptr, TRUE);
+}
+
+void App::CommitPanelSettings() {
+    SaveSettings();
+    settingsDirty_ = false;
+    SetWindowTextW(Control(settingsWindow_, feedbackText), L"");
+}
+
+LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    switch (message) {
+    case listIconReadyMessage:
+        if (settingsIcons_) settingsIcons_->AcknowledgeNotifications();
+        if (const HWND list = Control(window, pinnedList)) InvalidateRect(list, nullptr, FALSE);
+        return 0;
+    case WM_TIMER:
+        if (wparam == installedAppScanTimer) { FinishInstalledAppScan(); return 0; }
+        if (wparam == installedAppSearchTimer) {
+            KillTimer(window, installedAppSearchTimer);
+            UpdateInstalledApplications();
+            return 0;
+        }
+        break;
+    case WM_VKEYTOITEM:
+        if (reinterpret_cast<HWND>(lparam) == Control(window, pinnedList) && showingInstalledApps_ && LOWORD(wparam) == VK_RETURN) {
+            PinInstalledApplication();
+            return -2;
+        }
+        return -1;
+    case WM_CREATE:
+        CreateSettingsControls(window);
+        LayoutSettings(window);
+        UpdateSettingsControls();
+        UpdateSettingsPage();
+        return 0;
+    case WM_SIZE:
+        LayoutSettings(window);
+        return 0;
+    case WM_DPICHANGED: {
+        if (settingsIcons_) settingsIcons_->Clear();
+        const auto* rect = reinterpret_cast<const RECT*>(lparam);
+        SetWindowPos(window, nullptr, rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top,
+            SWP_NOACTIVATE | SWP_NOZORDER);
+        UpdateSettingsFonts(window);
+        if (const HWND list = Control(window, pinnedList)) SendMessageW(list, LB_SETITEMHEIGHT, 0, Pixel(window, settingsTheme::appRowHeight));
+        LayoutSettings(window);
+        InvalidateRect(window, nullptr, TRUE);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        const HDC dc = BeginPaint(window, &paint);
+        RECT client{};
+        GetClientRect(window, &client);
+        {
+            glass::Canvas canvas(dc, client, GetDpiForWindow(window));
+            PaintSettingsBackground(canvas, window);
+        }
+        EndPaint(window, &paint);
+        return 0;
+    }
+    case glass::paintControlMessage: {
+        const auto* item = reinterpret_cast<const glass::ControlPaint*>(lparam);
+        if (item) PaintSettingsControl(window, *item);
+        return 0;
+    }
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLORLISTBOX: {
+        const HDC dc = reinterpret_cast<HDC>(wparam);
+        SetBkColor(dc, settingsTheme::panelCard);
+        SetTextColor(dc, settingsTheme::text);
+        return reinterpret_cast<LRESULT>(settingsBackground_);
+    }
+    case WM_MEASUREITEM: {
+        auto* item = reinterpret_cast<MEASUREITEMSTRUCT*>(lparam);
+        if (glass::MeasureMenu(item)) return TRUE;
+        if (!item || item->CtlType != ODT_LISTBOX || item->CtlID != pinnedList) break;
+        item->itemHeight = static_cast<UINT>(Pixel(window, settingsTheme::appRowHeight));
+        return TRUE;
+    }
+    case WM_DRAWITEM: {
+        auto* item = reinterpret_cast<DRAWITEMSTRUCT*>(lparam);
+        if (glass::DrawMenu(item)) return TRUE;
+        if (item && item->CtlType == ODT_LISTBOX && item->CtlID == pinnedList) {
+            PaintPinnedRow(window, *item);
+            return TRUE;
+        }
+        if (!item || (item->CtlType != ODT_BUTTON && item->CtlType != ODT_STATIC)) return FALSE;
+        const glass::ControlPaint request{item->hwndItem, item->hDC, item->rcItem, item->itemState};
+        PaintSettingsControl(window, request);
+        return TRUE;
+    }
+    case WM_THEMECHANGED:
+    case WM_SETTINGCHANGE:
+    case WM_DWMCOMPOSITIONCHANGED:
+        glass::ApplyBackdrop(window, false);
+        if (settingsBackground_) DeleteObject(settingsBackground_);
+        settingsBackground_ = CreateSolidBrush(settingsTheme::panelCard);
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        return 0;
+    case WM_COMMAND: {
+        const int id = LOWORD(wparam);
+        const int notification = HIWORD(wparam);
+        if (id == quickClipboard) {
+            const bool previous = searchClipboardEnabled_;
+            searchClipboardEnabled_ = SendMessageW(Control(window, quickClipboard), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            try { CommitPanelSettings(); }
+            catch (...) { searchClipboardEnabled_ = previous; UpdateQuickSearchSettings(); throw; }
+            const bool available = quickSearch_ && quickSearch_->SetClipboardHistory(searchClipboardEnabled_);
+            SetWindowTextW(Control(window, feedbackText), available ? L"" : SearchTexts(language_).clipboardUnavailable);
+            UpdateQuickSearchSettings();
+            return 0;
+        }
+        if (id == quickEnable) {
+            const bool previous = quickSearchEnabled_;
+            quickSearchEnabled_ = SendMessageW(Control(window, quickEnable), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (!ApplyQuickSearch()) {
+                quickSearchEnabled_ = previous; UpdateQuickSearchSettings();
+                SetWindowTextW(Control(window, feedbackText), SearchTexts(language_).conflict); return 0;
+            }
+            try { CommitPanelSettings(); }
+            catch (...) { quickSearchEnabled_ = previous; ApplyQuickSearch(); UpdateQuickSearchSettings(); throw; }
+            UpdateQuickSearchSettings(); return 0;
+        }
+        if (id == quickVertical || id == quickHorizontal) {
+            const bool horizontal = id == quickHorizontal;
+            if (searchHorizontal_ == horizontal) return 0;
+            searchHorizontal_ = horizontal;
+            try { CommitPanelSettings(); }
+            catch (...) { searchHorizontal_ = !horizontal; throw; }
+            if (quickSearch_) quickSearch_->SetHorizontalLayout(horizontal);
+            UpdateQuickSearchSettings();
+            return 0;
+        }
+        if (id >= quickThemeSystem && id <= quickThemeDark) {
+            const auto theme = static_cast<SearchTheme>(id - quickThemeSystem);
+            if (theme == searchTheme_) return 0;
+            const auto previous = searchTheme_;
+            searchTheme_ = theme;
+            try { CommitPanelSettings(); }
+            catch (...) { searchTheme_ = previous; throw; }
+            if (quickSearch_) quickSearch_->SetPresentation(searchWidth_, searchTheme_);
+            UpdateQuickSearchSettings();
+            return 0;
+        }
+        if (id == quickChange) {
+            recordingSearchHotkey_ = true; SetFocus(Control(window, quickChange));
+            UpdateQuickSearchSettings(); return 0;
+        }
+        if (id == quickRefresh) {
+            if (quickSearch_) quickSearch_->Refresh(pins_);
+            SetWindowTextW(Control(window, quickStatus), SearchTexts(language_).loading); return 0;
+        }
+        if (id == quickTry) { if (quickSearch_) quickSearch_->Toggle(); return 0; }
+        if (id == quickFolder) { ChooseQuickSearchDirectory(); return 0; }
+        if (id == quickClearFolder) {
+            const auto previous = searchAppDirectory_; searchAppDirectory_.clear();
+            try { ApplyQuickSearch(); CommitPanelSettings(); }
+            catch (...) { searchAppDirectory_ = previous; ApplyQuickSearch(); throw; }
+            UpdateQuickSearchSettings(); return 0;
+        }
+        if (id == installedAppSearch && notification == EN_CHANGE) {
+            KillTimer(window, installedAppSearchTimer);
+            if (!SetTimer(window, installedAppSearchTimer, 120, nullptr)) UpdateInstalledApplications();
+            return 0;
+        }
+        if (id == pinnedList && notification == LBN_DBLCLK && showingInstalledApps_) {
+            PinInstalledApplication();
+            return 0;
+        }
+        if (id == pinnedList && notification == LBN_SELCHANGE) {
+            UpdatePinnedSelection();
+            return 0;
+        }
+        if (id == monitorCombo && notification == CBN_SELCHANGE) {
+            const auto index = static_cast<std::size_t>(SendMessageW(Control(window, monitorCombo), CB_GETCURSEL, 0, 0));
+            if (index < monitors_.size()) {
+                monitorDevice_ = monitors_[index].first;
+                followedMonitor_ = nullptr;
+                ClearMonitorEdge();
+                transition_ = 1;
+                ConfigureWindow(SelectedMonitor());
+                UpdateFullscreen(); Render(); CommitPanelSettings();
+                if (!mouseActive_) MouseLeave();
+            }
+            return 0;
+        }
+        if (id == colorCombo && notification == CBN_SELCHANGE) {
+            const int index = static_cast<int>(SendMessageW(Control(window, colorCombo), CB_GETCURSEL, 0, 0));
+            bool changed = false;
+            if (index >= 0 && index < static_cast<int>(std::size(backgroundPresets))) {
+                appearance_.background = backgroundPresets[index];
+                changed = true;
+            } else if (index == static_cast<int>(std::size(backgroundPresets))) {
+                changed = ChooseBackgroundColor();
+            }
+            UpdateSettingsControls();
+            if (changed) {
+                settingsDirty_ = true;
+                ApplyAppearance();
+                CommitPanelSettings();
+            }
+            return 0;
+        }
+        if (notification != BN_CLICKED) return 0;
+        if (id == addAppsButton) {
+            if (installedAppScan_ || menuOpen_ || settingsPage_ != 6) return 0;
+            RECT bounds{};
+            GetWindowRect(Control(window, addAppsButton), &bounds);
+            menuOpen_ = true;
+            const UINT command = glass::TrackMenu(window, {bounds.left, bounds.bottom}, {
+                {scanStartMenuCommand, Texts(language_).scanInstalledApps, glass::Symbol::Add},
+                {scanCustomDirectory, Texts(language_).scanCustomDirectory, glass::Symbol::Open}});
+            menuOpen_ = false;
+            MouseLeave();
+            PostMessageW(window, WM_NULL, 0, 0);
+            if (!IsWindow(window)) return 0;
+            if (command == scanStartMenuCommand) StartInstalledAppScan();
+            else if (command == scanCustomDirectory) ChooseApplicationDirectory();
+            else SetFocus(Control(window, addAppsButton));
+        } else if (id == scanInstalledApps) {
+            if (installedAppScan_) CancelInstalledAppScan();
+            else if (showingInstalledApps_) StartInstalledAppScan(installedAppScanDirectory_);
+        } else if (id == backToPinnedApps) {
+            showingInstalledApps_ = false;
+            UpdatePinnedSettings(true);
+            LayoutSettings(window);
+            UpdateSettingsPage();
+            SetFocus(Control(window, addAppsButton));
+        } else if (id == pinInstalledApp) {
+            PinInstalledApplication();
+        } else if (id == pinMoveUp || id == pinMoveDown || id == pinRemove) {
+            ManageSelectedPin(id == pinMoveUp ? -1 : id == pinMoveDown ? 1 : 0);
+        } else if (id == followMouseMonitorCheck) {
+            const bool previous = followMouseMonitor_;
+            const HMONITOR previousMonitor = followedMonitor_;
+            followMouseMonitor_ = SendMessageW(Control(window, followMouseMonitorCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (!ConfigureMonitorInput(followMouseMonitor_)) {
+                followMouseMonitor_ = previous;
+                UpdateSettingsControls();
+                SetWindowTextW(Control(window, feedbackText), Texts(language_).monitorFollowUnavailable);
+                return 0;
+            }
+            ClearMonitorEdge();
+            followedMonitor_ = nullptr;
+            transition_ = 1;
+            ConfigureWindow(SelectedMonitor());
+            UpdateFullscreen(); Render();
+            try { CommitPanelSettings(); }
+            catch (...) {
+                followMouseMonitor_ = previous;
+                ConfigureMonitorInput(previous);
+                followedMonitor_ = previousMonitor;
+                ConfigureWindow(SelectedMonitor());
+                UpdateFullscreen(); Render(); UpdateSettingsControls();
+                throw;
+            }
+            if (!mouseActive_) MouseLeave();
+        } else if (id == showTrayIconCheck) {
+            const bool previous = showTrayIcon_;
+            showTrayIcon_ = SendMessageW(Control(window, showTrayIconCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (!UpdateTrayIcon()) {
+                showTrayIcon_ = previous;
+                UpdateTrayIcon();
+                UpdateSettingsControls();
+                SetWindowTextW(Control(window, feedbackText), Texts(language_).trayIconUnavailable);
+                return 0;
+            }
+            try { CommitPanelSettings(); }
+            catch (...) {
+                showTrayIcon_ = previous;
+                UpdateTrayIcon();
+                UpdateSettingsControls();
+                throw;
+            }
+        } else if (id == fullscreenCheck) {
+            avoidFullscreen_ = SendMessageW(Control(window, fullscreenCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            UpdateFullscreen(); CommitPanelSettings();
+        } else if (id >= materialSolid && id <= materialClear) {
+            appearance_.material = static_cast<Material>(id - materialSolid);
+            ApplyAppearance();
+            glass::ApplyBackdrop(window, false);
+            RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            CommitPanelSettings();
+        } else if (id == languageEnglish || id == languageChinese) {
+            language_ = id == languageChinese ? Language::Chinese : Language::English;
+            settingsDirty_ = true;
+            UpdateSettingsLanguage();
+            RefreshApplications();
+            CommitPanelSettings();
+        } else if (id >= tabDock && id <= tabQuickSearch &&
+            std::find(std::begin(navigationOrder), std::end(navigationOrder), id - tabDock) != std::end(navigationOrder)) {
+            if (settingsPage_ == id - tabDock) return 0;
+            if (settingsDirty_) CommitPanelSettings();
+            DestroySettingsPageControls();
+            settingsPage_ = id - tabDock;
+            CreateSettingsPageControls(window);
+            LayoutSettings(window);
+            UpdateSettingsControls();
+            UpdateSettingsPage();
+        } else if (id == autoHideCheck) {
+            autoHide_ = SendMessageW(Control(window, autoHideCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            settingsDirty_ = true;
+            hiddenTarget_ = 0;
+            if (autoHide_ && !mouseActive_ && !menuOpen_ && !edgeReveal_) SetTimer(window_, hideTimer, 700, nullptr);
+            else if (!autoHide_) KillTimer(window_, hideTimer);
+            EnsureAnimation();
+            CommitPanelSettings();
+        } else if (id == hideTaskbarCheck) {
+            const bool requested = SendMessageW(Control(window, hideTaskbarCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (requested != hideWindowsTaskbar_) {
+                const bool previous = hideWindowsTaskbar_;
+                try {
+                    SetTaskbarAutoHide(requested);
+                    hideWindowsTaskbar_ = requested;
+                    ConfigureWindow(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST));
+                    Render();
+                    settingsDirty_ = true;
+                    CommitPanelSettings();
+                } catch (...) {
+                    try { SetTaskbarAutoHide(previous); } catch (...) {}
+                    hideWindowsTaskbar_ = previous;
+                    UpdateSettingsControls();
+                    ConfigureWindow(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST));
+                    Render();
+                    throw;
+                }
+            }
+        } else if (id == showSettingsCheck || id == showDesktopCheck) {
+            bool* value = id == showSettingsCheck ? &showSettings_ : &showDesktop_;
+            const bool previous = *value;
+            *value = SendMessageW(Control(window, id), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (*value != previous) {
+                try {
+                    UpdateSystemPins();
+                    settingsDirty_ = false;
+                    SetWindowTextW(Control(window, feedbackText), L"");
+                } catch (...) {
+                    *value = previous;
+                    UpdateSettingsControls();
+                    throw;
+                }
+            }
+        } else if (id == customColorButton) {
+            if (ChooseBackgroundColor()) {
+                settingsDirty_ = true;
+                UpdateSettingsControls();
+                ApplyAppearance();
+                CommitPanelSettings();
+            }
+        } else if (id == resetButton) {
+            requestedIconSize_ = 54.0f;
+            appearance_ = DockAppearance{};
+            glass::SetMaterial(appearance_.material);
+            glass::ApplyBackdrop(window, false);
+            RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            settingsDirty_ = true;
+            ConfigureWindow(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST));
+            ApplyAppearance();
+            UpdateSettingsControls();
+            CommitPanelSettings();
+        } else if (id == helpButton) {
+            const auto& strings = Texts(language_);
+            MessageBoxW(window, strings.helpBody, strings.helpTitle, MB_OK | MB_ICONINFORMATION);
+        } else if (id == resourceButton) {
+            const auto description = MemoryDescription(language_);
+            MessageBoxW(window, description.c_str(), Texts(language_).resourceTitle, MB_OK | MB_ICONINFORMATION);
+        } else if (id == updateButton) {
+            StartUpdateCheck();
+        } else if (id == IDCANCEL) {
+            SendMessageW(window, WM_CLOSE, 0, 0);
+        }
+        return 0;
+    }
+    case WM_HSCROLL: {
+        const HWND source = reinterpret_cast<HWND>(lparam);
+        const int id = GetDlgCtrlID(source);
+        if (id != sizeTrack && id != opacityTrack && id != borderOpacityTrack && id != radiusTrack && id != quickWidthTrack) return 0;
+        const int scroll = LOWORD(wparam);
+        if (scroll == TB_ENDTRACK) {
+            if (settingsDirty_) CommitPanelSettings();
+            return 0;
+        }
+        const auto position = SendMessageW(source, TBM_GETPOS, 0, 0);
+        if (id == quickWidthTrack && position != searchWidth_) {
+            searchWidth_ = std::clamp(static_cast<int>(position), minSearchWidth, maxSearchWidth);
+            settingsDirty_ = true;
+            const auto width = std::to_wstring(searchWidth_) + L" DIP";
+            SetWindowTextW(Control(window, quickWidthValue), width.c_str());
+            if (quickSearch_) quickSearch_->SetPresentation(searchWidth_, searchTheme_);
+        }
+        const float value = static_cast<float>(position);
+        const float old = id == sizeTrack ? requestedIconSize_ : id == opacityTrack ?
+            appearance_.opacity : id == borderOpacityTrack ? appearance_.borderOpacity : appearance_.cornerRadius;
+        if (id != quickWidthTrack && value != old) {
+            settingsDirty_ = true;
+            if (id == sizeTrack) {
+                requestedIconSize_ = std::clamp(value, 36.0f, 72.0f);
+                ConfigureWindow(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST));
+            } else if (id == opacityTrack) appearance_.opacity = std::clamp(value, 20.0f, 100.0f);
+            else if (id == borderOpacityTrack) appearance_.borderOpacity = std::clamp(value, 0.0f, 100.0f);
+            else appearance_.cornerRadius = std::clamp(value, 0.0f, 36.0f);
+            ApplyAppearance();
+            UpdateSettingsControls();
+        }
+        if (scroll == TB_THUMBTRACK) {
+            SetWindowTextW(Control(window, feedbackText), Texts(language_).footerPreviewing);
+        } else if (settingsDirty_) {
+            CommitPanelSettings();
+        }
+        return 0;
+    }
+    case WM_ACTIVATE:
+        if (LOWORD(wparam) == WA_INACTIVE && settingsDirty_) CommitPanelSettings();
+        return 0;
+    case WM_CLOSE:
+        if (settingsDirty_) CommitPanelSettings();
+        DestroyWindow(window);
+        return 0;
+    case WM_NCDESTROY: {
+        recordingSearchHotkey_ = false;
+        settingsIcons_.reset();
+        installedAppScanThread_.request_stop();
+        if (installedAppScanThread_.joinable()) installedAppScanThread_.detach();
+        installedAppScan_.reset();
+        installedApps_.clear();
+        installedAppSearchKeys_.clear();
+        installedAppScanDirectory_.clear();
+        showingInstalledApps_ = installedAppScanFailed_ = false;
+        installedAppScanCancelled_ = installedAppScanCancelRequested_ = false;
+        const LRESULT result = DefWindowProcW(window, message, wparam, lparam);
+        if (settingsFont_) DeleteObject(settingsFont_);
+        if (settingsTitleFont_) DeleteObject(settingsTitleFont_);
+        if (settingsBackground_) DeleteObject(settingsBackground_);
+        settingsFont_ = settingsTitleFont_ = nullptr;
+        settingsBackground_ = nullptr;
+        settingsGlass_.reset();
+        settingsWindow_ = nullptr;
+        settingsPageControls_.clear();
+        settingsPins_.clear();
+        settingsDirty_ = false;
+        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        return result;
+    }
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+
+LRESULT CALLBACK App::SettingsWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    auto* app = reinterpret_cast<App*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        app = static_cast<App*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
+        app->settingsWindow_ = window;
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+    }
+    if (!app) return DefWindowProcW(window, message, wparam, lparam);
+    try {
+        return app->HandleSettingsMessage(window, message, wparam, lparam);
+    } catch (const std::exception& error) {
+        if (message == WM_CREATE) return -1;
+        SetWindowTextW(Control(window, feedbackText), Texts(app->language_).footerSaveError);
+        const std::wstring errorText(error.what(), error.what() + std::char_traits<char>::length(error.what()));
+        MessageBoxW(window, errorText.c_str(), Texts(app->language_).settingsTitle, MB_OK | MB_ICONWARNING);
+        return 0;
+    }
+}
+} // namespace dock

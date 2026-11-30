@@ -1,0 +1,72 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test
+        if: github.ref_type != 'tag'
+        run: ./scripts/build.ps1
+      - uses: actions/setup-dotnet@v4
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build installers and portable EXE
+        id: package
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_REF: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          $release = ./scripts/package.ps1 -Repository $env:GITHUB_REPOSITORY -Tag $env:RELEASE_REF
+          "directory=$release" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        with:
+          name: nuvio-win-x64
+          path: ${{ steps.package.outputs.directory }}
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: nuvio-win-x64
+          path: release
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd release && sha256sum --strict --check SHA256SUMS.txt)
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft" == false ]]; then
+              exit 0
+            fi
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" release/* --verify-tag --draft --title "Nuvio $TAG" --notes-file "docs/releases/$TAG.md"
+          fi
+          gh release edit "$TAG" --draft=false --latest

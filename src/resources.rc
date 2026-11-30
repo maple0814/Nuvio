@@ -1,0 +1,42 @@
+#include <windows.h>
+#include "resource_ids.h"
+#include "version.h"
+1 RT_MANIFEST "app.manifest"
+IDI_WINDOCK ICON "../assets/icons/windock.ico"
+
+1 VERSIONINFO
+FILEVERSION WINDOCK_VERSION_NUMBERS
+PRODUCTVERSION WINDOCK_VERSION_NUMBERS
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "Nuvio"
+            VALUE "FileVersion", WINDOCK_VERSION_STRING
+            VALUE "OriginalFilename", "Nuvio.exe"
+            VALUE "ProductName", "Nuvio"
+            VALUE "ProductVersion", WINDOCK_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+
+IDR_ICON_SETTINGS RCDATA "../assets/icons/whitesur/settings.png"
+IDR_ICON_FOLDER RCDATA "../assets/icons/whitesur/folder.png"
+IDR_ICON_DESKTOP RCDATA "../assets/icons/fluent-emoji-flat/desktop.png"
+IDR_ICON_RECYCLE_BIN RCDATA "../assets/icons/whitesur/recycle-bin.png"
+IDR_ICON_LICENSE RCDATA "../assets/icons/fluent-emoji-flat/LICENSE.txt"
+IDR_ICON_WHITESUR_LICENSE RCDATA "../LICENSE"
+
+IDR_ICON_RECYCLE_FULL RCDATA "../assets/icons/whitesur/recycle-full.png"
+IDR_ICON_TERMINAL RCDATA "../assets/icons/terminal.png"
+IDR_ICON_SEARCH_APPLICATION RCDATA "../assets/icons/search-application.svg"
+IDR_ICON_SEARCH_FILE RCDATA "../assets/icons/search-file.svg"
+IDR_ICON_SEARCH_FOLDER RCDATA "../assets/icons/search-folder.svg"
+IDR_ICON_SEARCH_CLIPBOARD RCDATA "../assets/icons/search-clipboard.svg"

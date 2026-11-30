@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="shell" x1="15" y1="12" x2="113" y2="118" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2B4549"/>
+      <stop offset="1" stop-color="#17282D"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="27" y1="30" x2="101" y2="102" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#304B50"/>
+      <stop offset="1" stop-color="#243B40"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#101C20"/>
+  <rect x="10" y="9" width="108" height="108" rx="26" fill="url(#shell)" stroke="#527075" stroke-width="2"/>
+  <rect x="24" y="27" width="80" height="76" rx="13" fill="url(#panel)" stroke="#648184" stroke-opacity=".55" stroke-width="1.5"/>
+  <path d="M24 41h80" stroke="#779092" stroke-opacity=".55" stroke-width="1.5"/>
+  <circle cx="35" cy="34.5" r="2.5" fill="#E98568"/>
+  <circle cx="43" cy="34.5" r="2.5" fill="#E5BE70"/>
+  <circle cx="51" cy="34.5" r="2.5" fill="#77C7A4"/>
+  <path d="m40 57 13 10-13 10" stroke="#F2F5EF" stroke-linecap="round" stroke-linejoin="round" stroke-width="5"/>
+  <path d="M61 78h17" stroke="#78E0BC" stroke-linecap="round" stroke-width="5"/>
+</svg>

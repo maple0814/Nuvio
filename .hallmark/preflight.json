@@ -1,0 +1,11 @@
+{
+  "scope": "native settings panel and context menus",
+  "reference": "macOS Liquid Glass, requested by the user",
+  "framework": "C++20, Win32, Direct2D, Windows DWM",
+  "font": "system message font for both languages; Segoe UI fallback",
+  "palette": "silver glass, dark readable text, blue accent",
+  "tokens": "src/settings_theme.hpp",
+  "structure": "preserve top navigation and lower controls",
+  "motion": "event-driven hover and press, no continuous rendering",
+  "memory": "share transient drawing resources; release them when all panels and menus close"
+}

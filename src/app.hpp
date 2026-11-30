@@ -1,0 +1,209 @@
+#pragma once
+
+#include "diagnostics.hpp"
+#include "applications.hpp"
+#include "localization.hpp"
+#include "renderer.hpp"
+#include "glass_ui.hpp"
+#include "installed_apps.hpp"
+#include "quick_search.hpp"
+#include "updates.hpp"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <optional>
+#include <memory>
+#include <string>
+#include <thread>
+
+namespace dock {
+inline constexpr UINT activateSettingsMessage = WM_APP + 44;
+
+struct Options {
+    bool smokeTest = false;
+    bool trackApplications = false;
+    std::size_t itemCount = 9;
+    float duration = 12.0f;
+    std::optional<float> testScale;
+    std::filesystem::path report;
+    std::filesystem::path profileDirectory;
+};
+
+class App {
+public:
+    explicit App(Options options);
+    ~App();
+    int Run(HINSTANCE instance);
+
+private:
+    using Clock = std::chrono::steady_clock;
+    static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    static LRESULT CALLBACK SettingsWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    LRESULT HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
+    void LoadSettings();
+    void SaveSettings();
+    void RecoverTaskbarOverride();
+    void SetTaskbarAutoHide(bool enabled);
+    void RestoreTaskbarState() noexcept;
+    bool UpdateTrayIcon(bool shellRestarted = false);
+    void RemoveTrayIcon() noexcept;
+    void ConfigureWindow(HMONITOR monitor);
+    void Render();
+    void EnsureAnimation();
+    void Animate();
+    void MouseMove(float x, float y);
+    void MouseLeave();
+    void ContextMenu(POINT point, bool fromTray = false);
+    void OpenSettings(int targetPage = -1);
+    void CreateSettingsControls(HWND window);
+    void CreateSettingsPageControls(HWND window);
+    void DestroySettingsPageControls();
+    void UpdateSettingsFonts(HWND window);
+    void LayoutSettings(HWND window);
+    void PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect* clip = nullptr);
+    void PaintSettingsControl(HWND window, const glass::ControlPaint& item);
+    void UpdateSettingsLanguage();
+    void UpdateSettingsPage();
+    void UpdateSettingsControls();
+    void UpdatePinnedSettings(bool force = false);
+    void UpdatePinnedSelection();
+    void ManageSelectedPin(int direction);
+    void PaintPinnedRow(HWND window, const DRAWITEMSTRUCT& item);
+    void StartInstalledAppScan(const std::filesystem::path& directory = {});
+    void CancelInstalledAppScan();
+    void ChooseApplicationDirectory();
+    void FinishInstalledAppScan();
+    void UpdateInstalledApplications();
+    void PinInstalledApplication();
+    void CommitPanelSettings();
+    void StartUpdateCheck();
+    void UpdateVersionControls();
+    bool ApplyQuickSearch();
+    bool CaptureSearchHotkey(const MSG& message);
+    void UpdateQuickSearchSettings();
+    void ChooseQuickSearchDirectory();
+    bool OpenSearchApplication(const LaunchEntry& entry, bool newInstance, DWORD& error);
+    bool ChooseBackgroundColor();
+    LRESULT HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    void SmokeTick();
+    void FinishSmokeTest();
+    void StartBounce(std::size_t index);
+    void UpdateSelection();
+    void RefreshApplications();
+    void OpenItem(std::size_t index, bool newInstance = false);
+    void AddPinnedItems();
+    void AddPaths(const std::vector<std::wstring>& paths);
+    void ChangePin(const LaunchEntry& entry, bool pin);
+    void UpdateSystemPins();
+    void ChooseWindow(const DockItem& item);
+    void ApplyAppearance();
+    void BeginDrag(float x, float y);
+    void UpdateDrag(float x, float y);
+    void EndDrag(bool cancel);
+    void RefreshRecycleBin();
+    void WatchRecycleBin();
+    void UpdateFullscreen();
+    bool FullscreenOnMonitor(HMONITOR monitor) const;
+    HMONITOR SelectedMonitor() const;
+    bool ConfigureMonitorInput(bool enabled);
+    void ClearMonitorEdge();
+    void CheckMonitorEdge(bool dwellComplete = false);
+    UINT_PTR testRawMouseCount_ = 0;
+
+    Options options_;
+    HWND window_ = nullptr;
+    HWND settingsWindow_ = nullptr;
+    std::unique_ptr<QuickSearch> quickSearch_;
+    std::shared_ptr<std::atomic<UpdateStatus>> updateStatus_;
+    bool quickSearchEnabled_ = false, searchClipboardEnabled_ = false, searchHorizontal_ = false, recordingSearchHotkey_ = false;
+    SearchTheme searchTheme_ = SearchTheme::System;
+    int searchWidth_ = defaultSearchWidth;
+    UINT searchHotkeyModifiers_ = MOD_CONTROL | MOD_ALT, searchHotkeyKey_ = VK_SPACE;
+    std::filesystem::path searchAppDirectory_;
+    HFONT settingsFont_ = nullptr;
+    HFONT settingsTitleFont_ = nullptr;
+    HBRUSH settingsBackground_ = nullptr;
+    std::unique_ptr<glass::Session> settingsGlass_;
+    std::vector<HWND> settingsPageControls_;
+    std::vector<LaunchEntry> settingsPins_;
+    std::unique_ptr<ListIconCache> settingsIcons_;
+    struct InstalledAppScan {
+        std::atomic_bool finished = false;
+        std::vector<LaunchEntry> entries;
+        bool failed = false, cancelled = false;
+    };
+    std::shared_ptr<InstalledAppScan> installedAppScan_;
+    std::jthread installedAppScanThread_;
+    std::vector<LaunchEntry> installedApps_;
+    std::vector<std::wstring> installedAppSearchKeys_;
+    std::filesystem::path installedAppScanDirectory_;
+    bool showingInstalledApps_ = false, installedAppScanFailed_ = false;
+    bool installedAppScanCancelled_ = false, installedAppScanCancelRequested_ = false;
+    HANDLE animationClock_ = nullptr;
+    Renderer renderer_;
+    Metrics metrics_;
+    Layout layout_;
+    std::vector<IconSpec> icons_;
+    std::vector<LaunchEntry> pins_;
+    std::vector<DockItem> items_;
+    WindowEvents windowEvents_;
+    bool refreshPending_ = false;
+    ULONG recycleRegistration_ = 0;
+    bool recycleFull_ = false;
+    bool avoidFullscreen_ = true, fullscreen_ = false;
+    std::wstring monitorDevice_;
+    HMONITOR followedMonitor_ = nullptr, edgeCandidate_ = nullptr;
+    bool followMouseMonitor_ = true, monitorInputRegistered_ = false;
+    bool monitorCheckPending_ = false, edgeReveal_ = false;
+    bool configuring_ = false;
+    UINT taskbarCreated_ = 0;
+    HICON trayIcon_ = nullptr;
+    bool trayIconAdded_ = false, trayIconVersion4_ = false;
+    std::vector<std::pair<std::wstring, std::wstring>> monitors_;
+    std::optional<LaunchEntry> dragEntry_;
+    std::vector<LaunchEntry> dragOriginalPins_;
+    float dragStartX_ = 0, dragStartY_ = 0;
+    bool dragging_ = false, dragRemove_ = false;
+    bool dragSourcePinned_ = false;
+    std::optional<std::size_t> dragPinDestination_;
+    bool suppressClick_ = false;
+    std::vector<Rect> transitionSlots_;
+    Rect transitionShelf_{};
+    float transition_ = 1;
+    std::array<std::size_t, 2> separatorsBefore_{};
+    std::filesystem::path configPath_;
+    POINT origin_{};
+    int pixelWidth_ = 0, pixelHeight_ = 0;
+    float frameWidth_ = 0, frameHeight_ = 0, scale_ = 1;
+    float requestedIconSize_ = 54;
+    DockAppearance appearance_{};
+    Language language_ = Language::English;
+    int settingsPage_ = 0;
+    bool settingsDirty_ = false;
+    bool autoHide_ = false, mouseActive_ = false, tracking_ = false, menuOpen_ = false;
+    bool hideWindowsTaskbar_ = false;
+    bool showTrayIcon_ = true;
+    bool showSettings_ = true;
+    bool showDesktop_ = false;
+    std::optional<UINT> originalTaskbarState_;
+    UINT appliedTaskbarState_ = 0;
+    bool animationTimer_ = false;
+    bool motionEnabled_ = true;
+    float pointerX_ = 0, pointerY_ = 0, animatedPointerX_ = 0;
+    float hover_ = 0, hoverTarget_ = 0, hidden_ = 0, hiddenTarget_ = 0;
+    std::optional<std::size_t> hovered_, label_, bouncing_;
+    Clock::time_point lastFrame_, bounceStart_, testStart_;
+    std::uint64_t frameCount_ = 0;
+    TimingStats timing_;
+    std::vector<MemorySample> samples_;
+    double nextSample_ = 0, idleCpuStart_ = 0, idleStart_ = 0, idleCpuPercent_ = 0;
+    std::uint64_t idleFrameStart_ = 0;
+    bool idleStarted_ = false, idleChecked_ = false, idlePassed_ = false;
+    bool sawHidden_ = false, sawMagnification_ = false, testBounced_ = false;
+    std::string failure_;
+};
+
+void ParseOptions(Options& options);
+} // namespace dock
