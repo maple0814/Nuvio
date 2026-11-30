@@ -6,3 +6,6 @@
 #cmakedefine01 WINDOCK_PORTABLE
 #define WINDOCK_HAS_UPDATER @WINDOCK_HAS_UPDATER@
 #define WINDOCK_UPDATE_URL "https://github.com/@WINDOCK_UPDATE_REPOSITORY@/releases/download/nuvio-updates/"
+#define WINDOCK_LATEST_RELEASE_PATH L"/@WINDOCK_UPDATE_REPOSITORY@/releases/latest"
+#define WINDOCK_LATEST_RELEASE_URL L"https://github.com" WINDOCK_LATEST_RELEASE_PATH
+#define WINDOCK_RELEASE_TAG_URL L"https://github.com/@WINDOCK_UPDATE_REPOSITORY@/releases/tag/v"

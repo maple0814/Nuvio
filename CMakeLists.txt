@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Nuvio VERSION 0.3.1 LANGUAGES CXX RC)
+project(Nuvio VERSION 0.3.2 LANGUAGES CXX RC)
 
 if(DEFINED WINDOCK_CL_INCLUDE_PREFIX AND NOT WINDOCK_CL_INCLUDE_PREFIX STREQUAL "")
     set(CMAKE_CL_SHOWINCLUDES_PREFIX "${WINDOCK_CL_INCLUDE_PREFIX}")
@@ -13,14 +13,16 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 option(WINDOCK_PORTABLE "Keep the profile next to the executable" OFF)
-set(WINDOCK_UPDATE_REPOSITORY "" CACHE STRING "Public GitHub repository (owner/name) for installed builds")
+set(WINDOCK_UPDATE_REPOSITORY "" CACHE STRING "Public GitHub repository (owner/name) for update checks")
 set(WINDOCK_VELOPACK_SDK "" CACHE PATH "Extracted Velopack native SDK")
-if(NOT WINDOCK_UPDATE_REPOSITORY STREQUAL "")
+if(WINDOCK_UPDATE_REPOSITORY STREQUAL "")
+    set(WINDOCK_UPDATE_REPOSITORY "maple0814/Nuvio")
+elseif(NOT WINDOCK_UPDATE_REPOSITORY MATCHES "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$")
+    message(FATAL_ERROR "Set the public GitHub update repository as owner/name.")
+endif()
+if(WINDOCK_VELOPACK_SDK)
     if(WINDOCK_PORTABLE)
         message(FATAL_ERROR "Portable builds do not support the installed updater.")
-    endif()
-    if(NOT WINDOCK_UPDATE_REPOSITORY MATCHES "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$" OR NOT WINDOCK_VELOPACK_SDK)
-        message(FATAL_ERROR "Set a GitHub owner/name and the path to the Velopack native SDK.")
     endif()
     set(WINDOCK_HAS_UPDATER 1)
 else()
@@ -36,7 +38,7 @@ target_compile_definitions(dock_applications PUBLIC UNICODE _UNICODE WIN32_LEAN_
 target_link_libraries(dock_applications PUBLIC user32 ole32 shell32 advapi32 dwmapi propsys)
 
 add_executable(Nuvio WIN32
-    src/main.cpp src/interaction.cpp src/app.cpp src/settings.cpp src/quick_search.cpp src/glass_ui.cpp src/renderer.cpp src/diagnostics.cpp src/updates.cpp
+    src/main.cpp src/interaction.cpp src/app.cpp src/settings.cpp src/quick_search.cpp src/clipboard_history.cpp src/clipboard_image.cpp src/glass_ui.cpp src/renderer.cpp src/diagnostics.cpp src/updates.cpp
     src/resources.rc)
 target_include_directories(Nuvio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(WINDOCK_HAS_UPDATER)
@@ -68,7 +70,7 @@ set(dock_resource_dependencies
 set_source_files_properties(src/resources.rc PROPERTIES
     OBJECT_DEPENDS "${dock_resource_dependencies}")
 target_link_libraries(Nuvio PRIVATE dock_model dock_applications
-    user32 gdi32 ole32 shell32 advapi32 d2d1 dwrite windowscodecs psapi dwmapi shlwapi)
+    user32 gdi32 ole32 shell32 advapi32 d2d1 dwrite windowscodecs psapi dwmapi shlwapi winhttp comctl32 uxtheme)
 target_compile_definitions(Nuvio PRIVATE
     UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_options(Nuvio PRIVATE /MANIFEST:NO)
@@ -82,8 +84,11 @@ if(BUILD_TESTING)
     target_link_libraries(dock_application_tests PRIVATE dock_applications)
     add_test(NAME dock_applications COMMAND dock_application_tests)
     set_tests_properties(dock_applications PROPERTIES TIMEOUT 30)
-    add_executable(dock_quick_search_tests tests/quick_search_tests.cpp)
-    target_link_libraries(dock_quick_search_tests PRIVATE dock_applications)
+    add_executable(dock_quick_search_tests tests/quick_search_tests.cpp src/quick_search.cpp src/clipboard_history.cpp
+        src/clipboard_image.cpp src/glass_ui.cpp src/renderer.cpp src/resources.rc)
+    target_include_directories(dock_quick_search_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_link_libraries(dock_quick_search_tests PRIVATE dock_model dock_applications gdi32 d2d1 dwrite windowscodecs shlwapi comctl32 uxtheme)
+    target_link_options(dock_quick_search_tests PRIVATE /MANIFEST:NO)
     add_test(NAME dock_quick_search COMMAND dock_quick_search_tests)
     set_tests_properties(dock_quick_search PROPERTIES TIMEOUT 30)
 endif()

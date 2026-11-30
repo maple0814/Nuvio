@@ -87,46 +87,8 @@ std::vector<std::size_t> MatchApplications(const std::vector<SearchApplication>&
     return result;
 }
 
-bool ClipboardHistory::Remember(std::wstring text) {
-    if (text.size() > clipboardTextLimit || text.find_first_not_of(searchWhitespace) == std::wstring::npos) return false;
-    const auto duplicate = std::find(entries_.begin(), entries_.end(), text);
-    if (duplicate != entries_.end()) {
-        if (duplicate == entries_.begin()) return false;
-        std::rotate(entries_.begin(), duplicate, duplicate + 1);
-    } else {
-        entries_.insert(entries_.begin(), std::move(text));
-        if (entries_.size() > clipboardHistoryLimit) entries_.pop_back();
-    }
-    return true;
-}
-
-bool ClipboardHistory::Remove(std::wstring_view text) {
-    const auto entry = std::find(entries_.begin(), entries_.end(), text);
-    if (entry == entries_.end()) return false;
-    entries_.erase(entry);
-    return true;
-}
-
-std::vector<std::size_t> ClipboardHistory::Match(std::wstring_view query) const {
-    std::vector<std::wstring_view> words;
-    while (true) {
-        const auto start = query.find_first_not_of(searchWhitespace);
-        if (start == query.npos) break;
-        query.remove_prefix(start);
-        const auto end = query.find_first_of(searchWhitespace);
-        words.push_back(query.substr(0, end));
-        if (end == query.npos) break;
-        query.remove_prefix(end);
-    }
-    std::vector<std::size_t> matches;
-    for (std::size_t index = 0; index < entries_.size(); ++index) {
-        const auto& text = entries_[index];
-        if (std::all_of(words.begin(), words.end(), [&](std::wstring_view word) {
-            return FindStringOrdinal(FIND_FROMSTART, text.data(), static_cast<int>(text.size()),
-                word.data(), static_cast<int>(word.size()), TRUE) >= 0;
-        })) matches.push_back(index);
-    }
-    return matches;
+bool ValidClipboardImageSize(UINT width, UINT height) {
+    return width && height && width <= clipboardImageLimit / 4 / height;
 }
 
 std::vector<LaunchEntry> DiscoverSearchApplications(std::stop_token cancel) {

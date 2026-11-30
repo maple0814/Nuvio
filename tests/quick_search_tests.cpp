@@ -1,6 +1,13 @@
 #include "quick_search_model.hpp"
+#include "clipboard_image.hpp"
+#include "clipboard_history.hpp"
+#include "quick_search.hpp"
+#include <commctrl.h>
+#include <objbase.h>
 #include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -59,26 +66,377 @@ void Matching() {
     auto folder = Entry(L"Folder", L"C:\\folder"); folder.destination = true;
     Require(dock::BuildSearchIndex({folder}).empty(), "application catalog excludes files and directories");
 }
+void ClipboardPanelBenchmark(const std::filesystem::path& directory, const SYSTEMTIME& today, const std::wstring& sample);
+
 void ClipboardMatching() {
-    dock::ClipboardHistory history;
-    Require(history.Match(L"").empty(), "clipboard history starts empty");
-    Require(!history.Remember(L" \r\n\t\u3000"), "blank clipboard content is ignored");
-    Require(!history.Remember(std::wstring(dock::clipboardTextLimit + 1, L'x')), "oversized clipboard content is ignored");
-    Require(history.Remember(L"Hello\r\n世界"), "clipboard accepts Unicode multiline text");
-    Require(history.Remember(L"Other text"), "second clipboard entry stored");
-    Require(history.Match(L"") == std::vector<std::size_t>{0, 1} && history.Text(0) == L"Other text", "empty query shows the newest item first");
-    Require(history.Match(L"  世界\u3000HELLO\t") == std::vector<std::size_t>{1}, "all keywords match regardless of order, case or line breaks");
-    Require(history.Match(L"Other missing").empty(), "each clipboard search term is required");
-    Require(history.Remember(L"Hello\r\n世界") && !history.Remember(L"Hello\r\n世界") &&
-        history.Match(L"hello") == std::vector<std::size_t>{0} && history.Text(0) == L"Hello\r\n世界", "repeated text moves to the top without changing or duplicating it");
-    Require(!history.Remove(L"hello") && history.Remove(L"Hello\r\n世界") && !history.Remove(L"Hello\r\n世界"),
-        "removal targets the exact original text");
-    Require(history.Match(L"hello").empty() && history.Match(L"Other") == std::vector<std::size_t>{0} &&
-        history.Text(0) == L"Other text", "removal leaves other searchable entries intact");
-    for (std::size_t index = 0; index < dock::clipboardHistoryLimit; ++index) history.Remember(std::to_wstring(index));
-    Require(history.Match(L" ").size() == dock::clipboardHistoryLimit && history.Match(L"hello").empty(), "old entries are evicted at capacity");
-    history.Clear();
-    Require(history.Match(L"").empty(), "history can be discarded");
+    using Clock = std::chrono::steady_clock;
+    struct FixtureDirectory {
+        std::filesystem::path path;
+        ~FixtureDirectory() {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+        }
+    } fixture{std::filesystem::temp_directory_path() / (L"NuvioClipboardTest-" + std::to_wstring(GetCurrentProcessId()) +
+        L"-" + std::to_wstring(GetTickCount64()))};
+    const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    Require(SUCCEEDED(initialized), "initialize clipboard image storage");
+    struct ComScope { ~ComScope() { CoUninitialize(); } } com;
+    constexpr std::size_t fixtureCount = 500;
+    SYSTEMTIME today{};
+    GetLocalTime(&today);
+    const auto start = dock::ClipboardDayStart(today);
+    const auto tomorrow = dock::ClipboardDayStart(today, 1);
+    Require(start <= dock::ClipboardNow() && dock::ClipboardNow() < tomorrow, "date preset uses local calendar boundaries");
+    const auto first = start - 1000;
+    const dock::ClipboardImage image{2, 1, {0, 0, 255, 255, 0, 255, 0, 128}};
+    const auto sample = std::wstring(1024, L'x') + L" Searchable " + L"\r\n世界 \"quoted\" C:\\folder 😀";
+    {
+        dock::ClipboardLog log(fixture.path);
+        Require(log.Open() && log.Search({}).count == 0, "new clipboard log starts empty");
+        dock::ClipboardLog duplicate(fixture.path);
+        Require(!duplicate.Open(), "another writer cannot open the same log");
+        Require(!log.Append(first, L" \r\n\t\u3000", {}) &&
+            !log.Append(first, std::wstring(dock::clipboardTextLimit + 1, L'x'), {}), "reject blank and oversized text");
+        Require(!log.Append(first, L"", {2, 1, {0}}) && !dock::ValidClipboardImageSize(0xffffffff, 2),
+            "malformed and oversized images are rejected");
+        for (std::size_t index = 0; index < fixtureCount; ++index) {
+            const auto stamp = index < fixtureCount / 2 ? first + index : start + index;
+            const bool isImage = index % 10 == 9;
+            Require(log.Append(stamp, isImage ? L"" : sample + L" #" + std::to_wstring(index), isImage ? image : dock::ClipboardImage{}),
+                "append benchmark log record");
+        }
+    }
+    const auto ready = [](const dock::ClipboardLogWorker& worker, std::uint64_t revision, auto deadline) {
+        do {
+            auto snapshot = worker.Read();
+            if (snapshot.revision == revision && snapshot.state == dock::ClipboardLogWorker::State::Ready) return snapshot.page;
+            if (snapshot.state == dock::ClipboardLogWorker::State::Unavailable) break;
+            Sleep(1);
+        } while (Clock::now() < deadline);
+        throw std::runtime_error("clipboard background query exceeded the 1 second budget or failed");
+    };
+    {
+        std::ofstream interrupted(fixture.path / L"history.jsonl", std::ios::binary | std::ios::app);
+        interrupted << "{\"interrupted\":";
+    }
+    {
+        const auto before = Clock::now();
+        dock::ClipboardLogWorker worker(nullptr, fixture.path);
+        const auto page = ready(worker, worker.Search(dock::ClipboardFilter{}), before + std::chrono::seconds(1));
+        const auto initial = Clock::now() - before;
+        Require(initial < std::chrono::seconds(1) && page.count == fixtureCount && page.rows.size() == dock::clipboardPageSize &&
+            page.rows.front().thumbnail.has_value(), "cold replay plus first mixed page in under one second");
+        const auto filteredAt = Clock::now();
+        const dock::ClipboardFilter terms{L"  世界\u3000SEARCHABLE\t", dock::ClipboardKind::Text, first, start, 4};
+        const auto filtered = ready(worker, worker.Search(terms), filteredAt + std::chrono::seconds(1));
+        const auto search = Clock::now() - filteredAt;
+        Require(search < std::chrono::seconds(1) && filtered.count == 225 && filtered.rows.size() == 25 &&
+            filtered.rows.back().record->text == sample + L" #0" && filtered.rows.back().preview.find(L"Searchable") != std::wstring::npos,
+            "type, date and full text query retrieves the oldest record from the last page in under one second");
+        const auto imagesAt = Clock::now();
+        const auto images = ready(worker, worker.Search(dock::ClipboardFilter{L"图片 2×1", dock::ClipboardKind::Image, start, tomorrow}),
+            imagesAt + std::chrono::seconds(1));
+        const auto imageSearch = Clock::now() - imagesAt;
+        Require(imageSearch < std::chrono::seconds(1) && images.count == 25 && images.rows.front().thumbnail.has_value(),
+            "image search and thumbnails complete in under one second");
+        std::cout << "Clipboard 500 records (450 multi-line Unicode texts, 50 PNGs): open+first page "
+            << std::chrono::duration<double, std::milli>(initial).count() << " ms, text+date+type query "
+            << std::chrono::duration<double, std::milli>(search).count() << " ms, image+date query "
+            << std::chrono::duration<double, std::milli>(imageSearch).count() << " ms\n";
+    }
+    ClipboardPanelBenchmark(fixture.path, today, sample);
+    std::string deletedImage, deletedText;
+    {
+        dock::ClipboardLog log(fixture.path);
+        Require(log.Open(), "reopen persisted history");
+        const auto images = log.Search({L"", dock::ClipboardKind::Image});
+        const auto& record = *images.rows.front().record;
+        const auto restored = dock::ClipboardLog::ReadImage(fixture.path, record);
+        Require(restored && restored->pixels == image.pixels, "original pixels and transparency survive restart");
+        deletedImage = record.id;
+        deletedText = log.Search({L"#0", dock::ClipboardKind::Text}).rows.front().record->id;
+        Require(log.Remove(deletedImage) && log.Remove(deletedText), "delete persisted image and text");
+    }
+    dock::ClipboardLog reopened(fixture.path);
+    Require(reopened.Open() && reopened.Search({}).count == 498 && reopened.Search({L"#0"}).count == 0,
+        "deleted entries stay absent after restart");
+    std::ifstream persisted(fixture.path / L"history.jsonl", std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(persisted), {}};
+    Require(bytes.find(deletedText) == bytes.npos && bytes.find(deletedImage) == bytes.npos &&
+        !std::filesystem::exists(fixture.path / L"images" / (deletedImage + ".png")) &&
+        !std::filesystem::exists(fixture.path / L"images" / (deletedImage + ".thumb.png")), "delete removes the text and image payloads from disk");
+}
+
+class ClipboardTestDesktop {
+public:
+    ClipboardTestDesktop() {
+        originalDesktop_ = GetThreadDesktop(GetCurrentThreadId());
+        originalStation_ = GetProcessWindowStation();
+        station_ = CreateWindowStationW(nullptr, 0, WINSTA_ALL_ACCESS, nullptr);
+        if (!originalDesktop_ || !originalStation_ || !station_ || !SetProcessWindowStation(station_)) return;
+        desktop_ = CreateDesktopW(L"NuvioClipboardTest", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+        if (desktop_ && SetThreadDesktop(desktop_)) {
+            owner = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+        }
+    }
+    ~ClipboardTestDesktop() {
+        if (owner) DestroyWindow(owner);
+        if (desktop_) {
+            SetThreadDesktop(originalDesktop_);
+            CloseDesktop(desktop_);
+        }
+        if (station_) {
+            SetProcessWindowStation(originalStation_);
+            CloseWindowStation(station_);
+        }
+    }
+    ClipboardTestDesktop(const ClipboardTestDesktop&) = delete;
+    ClipboardTestDesktop& operator=(const ClipboardTestDesktop&) = delete;
+    HWND owner = nullptr;
+private:
+    HWINSTA originalStation_ = nullptr, station_ = nullptr;
+    HDESK originalDesktop_ = nullptr, desktop_ = nullptr;
+};
+
+void ClipboardPanelBenchmark(const std::filesystem::path& directory, const SYSTEMTIME& today, const std::wstring& sample) {
+    using Clock = std::chrono::steady_clock;
+    const ClipboardTestDesktop desktop;
+    if (!desktop.owner) {
+        std::cout << "Clipboard panel benchmark skipped: isolated window station unavailable\n";
+        return;
+    }
+    dock::QuickSearch search(desktop.owner, {});
+    const auto opened = Clock::now();
+    search.SetClipboardHistory(true, directory);
+    Require(search.ClipboardListening(), "listen to clipboard updates on the isolated window station");
+    search.ToggleClipboard();
+    HWND panel = nullptr;
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM result) -> BOOL {
+        wchar_t type[64]{};
+        GetClassNameW(window, type, static_cast<int>(std::size(type)));
+        if (std::wstring_view(type) != L"WinDock.QuickSearch") return TRUE;
+        *reinterpret_cast<HWND*>(result) = window;
+        return FALSE;
+    }, reinterpret_cast<LPARAM>(&panel));
+    Require(panel != nullptr, "open the standalone clipboard panel");
+    SetWindowPos(panel, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    const auto shown = [](HWND window) { return (GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE) != 0; };
+    Require(shown(panel), "show the standalone clipboard panel");
+    const auto input = GetDlgItem(panel, 101), list = GetDlgItem(panel, 102);
+    const auto type = GetDlgItem(panel, 108), period = GetDlgItem(panel, 109), from = GetDlgItem(panel, 111), until = GetDlgItem(panel, 112);
+    const auto select = [&](HWND control, int index) {
+        SendMessageW(control, CB_SETCURSEL, index, 0);
+        SendMessageW(panel, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(control), CBN_SELCHANGE), reinterpret_cast<LPARAM>(control));
+    };
+    const auto click = [&](int id) {
+        SendMessageW(panel, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), reinterpret_cast<LPARAM>(GetDlgItem(panel, id)));
+    };
+    struct PaintSurface {
+        HDC dc = CreateCompatibleDC(nullptr);
+        HBITMAP bitmap = nullptr;
+        HGDIOBJ previous = nullptr;
+        ~PaintSurface() {
+            if (previous) SelectObject(dc, previous);
+            if (bitmap) DeleteObject(bitmap);
+            if (dc) DeleteDC(dc);
+        }
+    } surface;
+    const auto waitForPage = [&](Clock::time_point begin, std::size_t count, std::size_t rows) {
+        const auto deadline = begin + std::chrono::seconds(1);
+        while (Clock::now() < deadline && IsWindow(panel)) {
+            MSG message{};
+            if (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                if (message.hwnd != desktop.owner || !search.HandleMessage(message.message, message.wParam)) DispatchMessageW(&message);
+            } else {
+                MsgWaitForMultipleObjectsEx(0, nullptr, 5, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+            if (reinterpret_cast<UINT_PTR>(GetPropW(panel, L"Nuvio.ClipboardResults")) != count + 1) continue;
+            Require(static_cast<std::size_t>(SendMessageW(list, LB_GETCOUNT, 0, 0)) == rows, "clipboard panel displays the expected page size");
+            Require(RedrawWindow(panel, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN) != FALSE && IsWindow(panel),
+                "paint the clipboard panel and its rows");
+            if (!surface.bitmap) {
+                BITMAPINFO bitmap{};
+                bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bitmap.bmiHeader.biWidth = 1024;
+                bitmap.bmiHeader.biHeight = -768;
+                bitmap.bmiHeader.biPlanes = 1;
+                bitmap.bmiHeader.biBitCount = 32;
+                void* pixels = nullptr;
+                surface.bitmap = CreateDIBSection(surface.dc, &bitmap, DIB_RGB_COLORS, &pixels, nullptr, 0);
+                Require(surface.bitmap && pixels, "allocate the off-screen paint surface");
+                surface.previous = SelectObject(surface.dc, surface.bitmap);
+                Require(surface.previous != nullptr, "select the off-screen paint surface");
+            }
+            const COLORREF emptyPixel = RGB(199, 43, 188);
+            SetPixelV(surface.dc, 7, 7, emptyPixel);
+            SendMessageW(list, WM_PRINT, reinterpret_cast<WPARAM>(surface.dc), PRF_CLIENT | PRF_ERASEBKGND);
+            const auto painted = GetPixel(surface.dc, 7, 7);
+            Require(painted != emptyPixel && painted != CLR_INVALID, "render the result rows to the off-screen surface");
+            const auto elapsed = Clock::now() - begin;
+            Require(elapsed < std::chrono::seconds(1), "clipboard panel results must paint within one second");
+            return std::chrono::duration<double, std::milli>(elapsed).count();
+        }
+        throw std::runtime_error("clipboard panel results did not arrive within one second (expected " + std::to_string(count) +
+            ", window " + std::to_string(IsWindow(panel)) + ", result property " +
+            std::to_string(reinterpret_cast<UINT_PTR>(GetPropW(panel, L"Nuvio.ClipboardResults"))) + ")");
+    };
+    const auto openMs = waitForPage(opened, 500, 50);
+    const auto filteredAt = Clock::now();
+    SetWindowTextW(input, L"世界 SEARCHABLE");
+    select(type, 1);
+    select(period, 3);
+    Require(shown(from) && shown(until), "custom date controls appear");
+    const auto setDate = [&](HWND control) {
+        Require(SendMessageW(control, DTM_SETSYSTEMTIME, GDT_VALID, reinterpret_cast<LPARAM>(&today)) != FALSE,
+            "set custom date");
+        const auto id = static_cast<UINT_PTR>(GetDlgCtrlID(control));
+        const NMDATETIMECHANGE change{{control, id, static_cast<UINT>(DTN_DATETIMECHANGE)}, GDT_VALID, today};
+        SendMessageW(panel, WM_NOTIFY, id, reinterpret_cast<LPARAM>(&change));
+    };
+    setDate(from);
+    setDate(until);
+    const auto filteredMs = waitForPage(filteredAt, 225, 50);
+    MSG selectNext{input, WM_KEYDOWN, VK_DOWN};
+    Require(search.PreTranslate(selectNext) && SendMessageW(list, LB_GETCURSEL, 0, 0) == 1,
+        "select the next clipboard entry from the search box");
+    wchar_t query[32]{};
+    GetWindowTextW(input, query, static_cast<int>(std::size(query)));
+    Require(std::wstring_view(query) == L"世界 SEARCHABLE" && !GetDlgItem(panel, 104) && !shown(GetDlgItem(panel, 116)),
+        "selecting an entry leaves the search query intact and displays no separate preview");
+    wchar_t page[80]{};
+    for (int number = 2; number <= 5; ++number) {
+        const auto next = Clock::now();
+        click(114);
+        waitForPage(next, 225, number == 5 ? 25 : 50);
+        GetWindowTextW(GetDlgItem(panel, 115), page, static_cast<int>(std::size(page)));
+        Require(std::wstring_view(page).ends_with(std::to_wstring(number) + L" / 5"), "next opens the requested page");
+    }
+    SendMessageW(list, LB_SETCURSEL, 24, 0);
+    MSG preview{input, WM_KEYDOWN, VK_F2};
+    Require(search.PreTranslate(preview) && shown(GetDlgItem(panel, 116)), "open the full text preview with F2");
+    std::wstring fullText(sample.size() + 20, L'\0');
+    fullText.resize(GetWindowTextW(GetDlgItem(panel, 116), fullText.data(), static_cast<int>(fullText.size())));
+    Require(fullText == sample + L" #250", "preview displays the complete original text");
+    const auto imageAt = Clock::now();
+    SetWindowTextW(input, L"图片 2×1");
+    select(type, 2);
+    const auto imageMs = waitForPage(imageAt, 25, 25);
+    const auto clearedAt = Clock::now();
+    SetWindowTextW(input, L"");
+    waitForPage(clearedAt, 25, 25);
+    const auto resetAt = Clock::now();
+    click(110);
+    const auto resetMs = waitForPage(resetAt, 500, 50);
+    Require(!shown(from) && !shown(until), "reset clears date, type and keyword filters");
+    const auto printControl = [&](HWND control) {
+        RECT bounds{};
+        GetClientRect(control, &bounds);
+        FillRect(surface.dc, &bounds, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        SendMessageW(control, WM_PRINT, reinterpret_cast<WPARAM>(surface.dc), PRF_CLIENT | PRF_ERASEBKGND);
+        return bounds;
+    };
+    const auto reset = GetDlgItem(panel, 110);
+    const auto previous = GetDlgItem(panel, 113);
+    Require(!IsWindowEnabled(previous) && IsWindowEnabled(GetDlgItem(panel, 114)), "pager exposes its enabled states");
+    const auto verifyTheme = [&](dock::SearchTheme theme) {
+        search.SetPresentation(dock::minSearchWidth, theme);
+        const auto field = printControl(type);
+        const COLORREF fieldFill = GetPixel(surface.dc, field.right / 2, field.bottom / 2);
+        const auto button = printControl(reset);
+        Require(field.bottom == button.bottom && field.bottom > 0, "filters and buttons align at minimum panel width");
+        const COLORREF buttonFill = GetPixel(surface.dc, 8, button.bottom / 2);
+        Require(fieldFill != CLR_INVALID && buttonFill != CLR_INVALID, "draw the filter and reset button to the test surface");
+        COMBOBOXINFO info{sizeof(info)};
+        Require(GetComboBoxInfo(type, &info) && info.hwndList, "use the native keyboard-accessible filter popup");
+        SendMessageW(type, CB_SHOWDROPDOWN, TRUE, 0);
+        Require(SendMessageW(type, CB_GETDROPPEDSTATE, 0, 0) != 0, "open the filter popup");
+        const auto popup = printControl(info.hwndList);
+        const int rowHeight = static_cast<int>(SendMessageW(type, CB_GETITEMHEIGHT, 0, 0));
+        Require(popup.bottom >= rowHeight * 3, "all filter options fit in the popup");
+        const COLORREF selected = GetPixel(surface.dc, popup.right / 2, rowHeight / 2);
+        const COLORREF unselected = GetPixel(surface.dc, popup.right / 2, rowHeight + rowHeight / 2);
+        Require(selected != unselected, "draw a distinct selected filter option");
+        bool labelPainted = false;
+        for (int row = rowHeight + rowHeight / 4; row < rowHeight * 7 / 4 && !labelPainted; ++row) {
+            for (int column = popup.right / 20; column < popup.right / 3; ++column) {
+                if (GetPixel(surface.dc, column, row) != unselected) {
+                    labelPainted = true;
+                    break;
+                }
+            }
+        }
+        Require(labelPainted, "draw the native list option label");
+        SendMessageW(type, CB_SHOWDROPDOWN, FALSE, 0);
+        return std::array{fieldFill, buttonFill, selected, unselected};
+    };
+    const auto light = verifyTheme(dock::SearchTheme::Light);
+    const auto dark = verifyTheme(dock::SearchTheme::Dark);
+    HIGHCONTRASTW contrast{sizeof(contrast), 0, nullptr};
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) && !(contrast.dwFlags & HCF_HIGHCONTRASTON)) {
+        for (std::size_t index = 0; index < light.size(); ++index)
+            Require(light[index] != dark[index], "apply theme colors to filters, buttons and popup options");
+    }
+    std::cout << "Clipboard panel 500 records, through forced paint: open " << openMs << " ms, text+type+date " << filteredMs
+        << " ms, image+date " << imageMs << " ms, reset " << resetMs << " ms\n";
+}
+
+void ClipboardImageRoundTrip() {
+    const ClipboardTestDesktop desktop;
+    if (!desktop.owner) {
+        std::cout << "Clipboard format test skipped: isolated window station unavailable\n";
+        return;
+    }
+    Require(OpenClipboard(desktop.owner) != FALSE, "open isolated clipboard");
+    struct CloseScope {
+        bool open = true;
+        ~CloseScope() { if (open) CloseClipboard(); }
+    } clipboard;
+    const BYTE rows[]{255, 0, 0, 255, 255, 255, 0, 0, 0, 0, 255, 0, 255, 0, 0, 0};
+    BITMAPINFOHEADER header{};
+    header.biSize = sizeof(header);
+    header.biWidth = 2;
+    header.biHeight = 2;
+    header.biPlanes = 1;
+    header.biBitCount = 24;
+    const HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, sizeof(header) + sizeof(rows));
+    Require(memory != nullptr, "allocate packed DIB");
+    auto* data = static_cast<BYTE*>(GlobalLock(memory));
+    Require(data != nullptr, "lock DIB handle");
+    std::memcpy(data, &header, sizeof(header));
+    std::memcpy(data + sizeof(header), rows, sizeof(rows));
+    GlobalUnlock(memory);
+    Require(EmptyClipboard() && SetClipboardData(CF_DIB, memory), "publish a 24-bit DIB");
+    const auto captured = dock::ReadClipboardImage();
+    const std::vector<BYTE> expected{0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255};
+    Require(captured && captured->width == 2 && captured->height == 2 && captured->pixels == expected,
+        "padded bottom-up bitmaps normalize to top-down BGRA");
+    auto transparent = *captured;
+    transparent.pixels[3] = 120;
+    Require(dock::WriteClipboardImage(transparent), "restore image as a Windows bitmap");
+    CloseClipboard();
+    clipboard.open = OpenClipboard(desktop.owner) != FALSE;
+    Require(clipboard.open, "reopen clipboard after Windows converts image formats");
+    const auto restored = dock::ReadClipboardImage();
+    Require(restored && restored->width == 2 && restored->height == 2 && restored->pixels == transparent.pixels,
+        "restored DIBV5 preserves color, orientation and alpha");
+    Require(GetClipboardData(CF_BITMAP) != nullptr, "Windows can supply a bitmap to apps requesting CF_BITMAP");
+
+    BITMAPINFO bitmapInfo{};
+    bitmapInfo.bmiHeader = header;
+    void* bitmapPixels = nullptr;
+    const HBITMAP bitmap = CreateDIBSection(nullptr, &bitmapInfo, DIB_RGB_COLORS, &bitmapPixels, nullptr, 0);
+    Require(bitmap && bitmapPixels, "allocate native Windows bitmap");
+    std::memcpy(bitmapPixels, rows, sizeof(rows));
+    if (!EmptyClipboard() || !SetClipboardData(CF_BITMAP, bitmap)) {
+        DeleteObject(bitmap);
+        Require(false, "publish native Windows bitmap");
+    }
+    CloseClipboard();
+    clipboard.open = OpenClipboard(desktop.owner) != FALSE;
+    Require(clipboard.open, "reopen after publishing native Windows bitmap");
+    const auto fromBitmap = dock::ReadClipboardImage();
+    Require(fromBitmap && fromBitmap->width == 2 && fromBitmap->height == 2 && fromBitmap->pixels == expected,
+        "clipboard also captures apps that publish only CF_BITMAP");
 }
 void Hotkeys() {
     Require(dock::ValidSearchHotkey(MOD_CONTROL | MOD_ALT, VK_SPACE), "default hotkey");
@@ -119,7 +477,7 @@ void Benchmark(std::size_t count) {
 }
 int wmain() {
     try {
-        Matching(); ClipboardMatching(); Hotkeys(); Benchmark(500); Benchmark(5000);
+        ClipboardImageRoundTrip(); Matching(); ClipboardMatching(); Hotkeys(); Benchmark(500); Benchmark(5000);
         std::stop_source stopped; stopped.request_stop();
         Require(dock::DiscoverSearchApplications(stopped.get_token()).empty(), "application discovery honors cancellation");
         std::cout << checks << " quick search checks passed\n";

@@ -55,7 +55,7 @@ Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD-PART
     --outputDir $output | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Velopack packaging failed.' }
 
-& (Join-Path $PSScriptRoot 'build.ps1') -Preset portable | Out-Host
+& (Join-Path $PSScriptRoot 'build.ps1') -Preset portable -UpdateRepository $Repository | Out-Host
 Copy-Item -LiteralPath (Join-Path $root 'out/build/portable/Nuvio.exe') `
     -Destination (Join-Path $output 'Nuvio-win-x64-Portable.exe')
 Copy-Item -LiteralPath (Join-Path $output 'WinDockApp-win-x64.msi') `

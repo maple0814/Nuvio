@@ -211,7 +211,7 @@ function Assert-PanelLayout($panel, [string]$stage) {
     [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,234), [ref]$title)
     [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,243), [ref]$footer)
     $previousBottom = 0
-    foreach ($id in @(200,201,206,207,205,204)) {
+    foreach ($id in @(200,201,206,207,208,205,204)) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
         Assert ($bounds.Right -lt $title.Left -and $bounds.Top -gt $previousBottom) "$stage navigation $id is not stacked in the left sidebar."
@@ -224,10 +224,10 @@ function Assert-PanelLayout($panel, [string]$stage) {
     foreach ($id in [WinDockSettingsProbe]::VisibleControls($panel)) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
-        $toggles = @(213,245,248,250,265,280,300,330)
-        $captions = @(200,201,204,205,206,207,215,216,219,234,241,242,252,253,254,271,272,273,310,311,312,314,316,318,332,334,336,337,338,339,343,344,345,346,349,350,351,352) + $toggles
+        $toggles = @(213,245,248,250,265,280,300,330,353)
+        $captions = @(200,201,204,205,206,207,208,215,216,219,234,241,242,252,253,254,271,272,273,310,311,312,314,316,318,332,334,336,337,338,339,343,344,345,346,349,350,351,352,354,356,357) + $toggles
         if ($id -in $captions) {
-            $inset = if ($id -ge 200 -and $id -le 207) { 46 } elseif ($id -in $toggles) { 48 } elseif ($id -in @(234,312)) { 0 } else { 2 }
+            $inset = if ($id -ge 200 -and $id -le 208) { 46 } elseif ($id -in $toggles) { 48 } elseif ($id -in @(234,312)) { 0 } else { 2 }
             $captionWidth = [WinDockSettingsProbe]::CaptionWidth([WinDockSettingsProbe]::GetDlgItem($panel,$id))
             Assert ($captionWidth -le $bounds.Right - $bounds.Left - $inset * $scale) "$stage caption $id is clipped in the compact layout."
         }
@@ -772,8 +772,8 @@ try {
     Assert ($windowTitle.ToString() -eq 'Nuvio 设置') 'Chinese did not update the settings window title.'
     Assert ($pageTitle.ToString() -eq '外观') 'Chinese did not update the current page.'
     Assert ($languageLabel.ToString() -eq '中文') 'The language selector label did not follow the selected language.'
-    $zhPageTitles = @('Dock','外观','背景','语言','帮助与关于','行为','固定应用','快捷搜索')
-    foreach ($page in @(0,1,6,7,5,4)) {
+    $zhPageTitles = @('Dock','外观','背景','语言','帮助与关于','行为','固定应用','快捷搜索','剪贴板')
+    foreach ($page in @(0,1,6,7,8,5,4)) {
         Click $panel (200 + $page)
         Assert-PanelLayout $panel "Chinese page $page"
         if ($page -eq 1) { Assert-BorderControl $panel 'zh'; Assert-CombinedAppearance $panel }
@@ -802,7 +802,7 @@ try {
     $pageTitle.Clear() | Out-Null
     [void][WinDockSettingsProbe]::GetWindowText([WinDockSettingsProbe]::GetDlgItem($panel,234), $pageTitle, $pageTitle.Capacity)
     Assert ($pageTitle.ToString() -eq 'Appearance') 'English did not update the current page.'
-    foreach ($page in @(0,1,6,7,5,4)) {
+    foreach ($page in @(0,1,6,7,8,5,4)) {
         Click $panel (200 + $page)
         Assert-PanelLayout $panel "English page $page"
         if ($page -eq 1) { Assert-BorderControl $panel 'en'; Assert-CombinedAppearance $panel }

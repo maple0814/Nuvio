@@ -5,7 +5,7 @@
 #include <memory>
 
 namespace dock {
-enum class UpdateStatus { Unavailable, Checking, Current, Ready, Failed };
+enum class UpdateStatus { Unavailable, Idle, Checking, Current, Available, Ready, Failed };
 inline constexpr UINT updateCheckedMessage = WM_APP + 50;
 
 void InitializeUpdates(bool applyPending) noexcept;

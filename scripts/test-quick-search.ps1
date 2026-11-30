@@ -1,4 +1,5 @@
-﻿param([string]$Report = '', [switch]$IndexedFixture, [switch]$ClipboardFixture, [ValidateSet('release','debug')][string]$Preset = 'release')
+﻿param([string]$Report = '', [switch]$IndexedFixture, [switch]$ClipboardFixture, [switch]$ClipboardOnly,
+    [ValidateSet('release','debug')][string]$Preset = 'release')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -79,10 +80,12 @@ public static class QuickSearchProbe {
         return result;
     }
     public static string Text(IntPtr window) { var value = new StringBuilder(4096); GetWindowText(window, value, value.Capacity); return value.ToString(); }
-    public static string EditText(IntPtr window) {
-        var value = new StringBuilder(SendMessage(window, 0x000e, IntPtr.Zero, IntPtr.Zero).ToInt32() + 1);
-        ReadText(window, 0x000d, new IntPtr(value.Capacity), value);
-        return value.ToString();
+    public static string ListItemText(IntPtr window, int index) {
+        var item = new IntPtr(index);
+        int length = SendMessage(window, 0x018a, item, IntPtr.Zero).ToInt32();
+        if (length < 0) return string.Empty;
+        var value = new StringBuilder(length + 1);
+        return ReadText(window, 0x0189, item, value).ToInt32() < 0 ? string.Empty : value.ToString();
     }
     public static IntPtr FocusedWindow() {
         var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
@@ -180,12 +183,12 @@ function Send($window, [uint32]$message, [long]$wparam = 0, [long]$lparam = 0) {
     [QuickSearchProbe]::SendMessage($window, $message, [IntPtr]$wparam, [IntPtr]$lparam)
 }
 function Click($window, [int]$id) { [void](Send ([QuickSearchProbe]::GetDlgItem($window,$id)) 0xf5) }
-function Invoke-ClipboardMenu($list, [int]$row, [int]$command) {
+function Invoke-ClipboardMenu($list, [int]$row, [int]$command, [int]$items = 4) {
     $point = [QuickSearchProbe]::ItemPoint($list,$row)
     [void][QuickSearchProbe]::PostMessage($list,0x0204,[IntPtr]2,$point)
     [void][QuickSearchProbe]::PostMessage($list,0x0205,[IntPtr]::Zero,$point)
     $menu = Wait-Window '#32768'
-    [QuickSearchProbe]::ClickMenuItem($menu,$command,3)
+    [QuickSearchProbe]::ClickMenuItem($menu,$command,$items)
     Wait-DockTestState { ![QuickSearchProbe]::IsWindow($menu) -or ![QuickSearchProbe]::IsWindowVisible($menu) } 'Clipboard context menu did not close.'
 }
 function Capture-SearchTheme($window, [string]$name, [bool]$dark) {
@@ -223,7 +226,8 @@ function Open-Search([uint16[]]$keys = @(0x11,0x12,0x20)) {
     try {
         Wait-DockTestState {
             [QuickSearchProbe]::GetForegroundWindow() -eq $window -and
-                [QuickSearchProbe]::GetProp($window,'WinDock.SearchMatchUs') -ne [IntPtr]::Zero
+                ([QuickSearchProbe]::GetProp($window,'WinDock.SearchMatchUs') -ne [IntPtr]::Zero -or
+                    [QuickSearchProbe]::GetProp($window,'Nuvio.ClipboardResults') -ne [IntPtr]::Zero)
         } 'Search appeared but did not become ready in the foreground.'
         return $window
     } catch {
@@ -234,6 +238,18 @@ function Open-Search([uint16[]]$keys = @(0x11,0x12,0x20)) {
 }
 function Set-Query($window, [string]$query) {
     [void][QuickSearchProbe]::SendText([QuickSearchProbe]::GetDlgItem($window,101),0x000c,[IntPtr]::Zero,$query)
+    if ([QuickSearchProbe]::Text($window) -eq '剪贴板') {
+        Wait-DockTestState { [QuickSearchProbe]::GetProp($window,'Nuvio.ClipboardResults') -ne [IntPtr]::Zero } 'Clipboard query did not finish.'
+    }
+}
+function Test-ClipboardImage([Drawing.Bitmap]$expected) {
+    $image = [Windows.Forms.Clipboard]::GetImage()
+    if (!$image) { return $false }
+    try {
+        return $image.Width -eq $expected.Width -and $image.Height -eq $expected.Height -and
+            $image.GetPixel(0,0).ToArgb() -eq $expected.GetPixel(0,0).ToArgb() -and
+            $image.GetPixel($expected.Width - 1,$expected.Height - 1).ToArgb() -eq $expected.GetPixel($expected.Width - 1,$expected.Height - 1).ToArgb()
+    } finally { $image.Dispose() }
 }
 function Assert-FixtureLaunch([string]$Description) {
     Wait-DockTestState { [QuickSearchProbe]::FindWindow('WinDock.TestFixture',$token) -ne [IntPtr]::Zero } $Description
@@ -272,8 +288,9 @@ function Sample-Resources([string]$stage) {
 
 try {
     [IO.File]::WriteAllText($config,"[Dock]`r`nSearchAppsOnly=1`r`n",[Text.Encoding]::Unicode)
+    $clipboardHistoryFolder = Join-Path $profile 'clipboard-history'
     foreach ($setting in @(@('QuickSearchEnabled','0'), @('SearchHotkeyModifiers','3'), @('SearchHotkeyKey','32'),
-        @('Language','1'), @('SearchAppDirectory',$fixtureFolder))) {
+        @('Language','1'), @('SearchAppDirectory',$fixtureFolder), @('ClipboardHistoryDirectory',$clipboardHistoryFolder))) {
         [void][QuickSearchProbe]::WritePrivateProfileString('Dock',$setting[0],$setting[1],$config)
     }
     $token = "QuickSearchFixture$PID"
@@ -287,18 +304,17 @@ try {
     $shortcut.Arguments = "--fixture $token"
     $shortcut.WorkingDirectory = $fixtureFolder
     $shortcut.Save()
-    $longName = 'Keyboard Detail Sample with a long application display name'
-    $detailExe = Join-Path $profile 'result-detail-sample.exe'
-    Copy-Item -LiteralPath $fixtureExe -Destination $detailExe
-    $detailTargets = foreach ($variant in @('First','Second')) {
+    $longName = 'Keyboard Sample with a long application display name'
+    $longNameExe = Join-Path $profile 'long-name-sample.exe'
+    Copy-Item -LiteralPath $fixtureExe -Destination $longNameExe
+    foreach ($variant in @('First','Second')) {
         $directory = Join-Path $fixtureFolder $variant
         [void][IO.Directory]::CreateDirectory($directory)
         $link = Join-Path $directory "$longName.lnk"
-        $detailShortcut = $shell.CreateShortcut($link)
-        $detailShortcut.TargetPath = $detailExe
-        $detailShortcut.Arguments = "--fixture ${token}$variant"
-        $detailShortcut.Save()
-        $link
+        $longNameShortcut = $shell.CreateShortcut($link)
+        $longNameShortcut.TargetPath = $longNameExe
+        $longNameShortcut.Arguments = "--fixture ${token}$variant"
+        $longNameShortcut.Save()
     }
 
     Start-Dock
@@ -310,17 +326,32 @@ try {
     Click $panel 207
     Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,234)) -eq '快捷搜索') 'Chinese settings page is present'
     Assert ([QuickSearchProbe]::GetDlgItem($panel,342) -eq [IntPtr]::Zero) 'Settings has no independent search scope switch'
-    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,341)) -match 'Everything.*当前会话') 'Settings explains file search and clipboard retention'
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,341)) -match 'Everything') 'Search settings explains the file backend'
+    Assert ([QuickSearchProbe]::GetDlgItem($panel,353) -eq [IntPtr]::Zero) 'Search settings has no clipboard toggle'
     Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,344)) -eq '应用列表' -and
         [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,345)) -eq '应用网格') 'Layout choices apply to apps'
-    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,353)) -eq '启用剪贴板历史' -and
-        (Send ([QuickSearchProbe]::GetDlgItem($panel,353)) 0x00f0).ToInt32() -eq 0) 'Clipboard history is off by default'
     Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,348)) -eq '600 DIP') 'Default search width is shown in Settings'
     Assert ([QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,3,32)) 'Conflict fixture reserves the default shortcut'
     Click $panel 330
     Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','QuickSearchEnabled',0,$config) -eq 0) 'Shortcut conflict leaves the feature disabled'
     Assert ((Send ([QuickSearchProbe]::GetDlgItem($panel,330)) 0x00f0).ToInt64() -eq 0) 'Failed enable restores the unchecked switch'
     [void][QuickSearchProbe]::UnregisterHotKey([IntPtr]::Zero,0x5740)
+    Click $panel 208
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,234)) -eq '剪贴板' -and
+        [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,358)) -match '暂停记录') 'Clipboard has a localized settings tab and retention notice'
+    Assert ((Send ([QuickSearchProbe]::GetDlgItem($panel,353)) 0x00f0).ToInt32() -eq 0 -and
+        [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,355)) -eq 'Ctrl + Alt + V') 'Clipboard is off by default and has its own shortcut'
+    Assert ([QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,3,0x56)) 'Disabled clipboard does not reserve its shortcut'
+    [void][QuickSearchProbe]::UnregisterHotKey([IntPtr]::Zero,0x5740)
+    Click $panel 353
+    [void](Send $panel 0x0010)
+    $clipboardWindow = Open-Search @(0x11,0x12,0x56)
+    Assert ([QuickSearchProbe]::Text($clipboardWindow) -eq '剪贴板' -and
+        ![QuickSearchProbe]::IsWindowVisible([QuickSearchProbe]::GetDlgItem($clipboardWindow,105))) 'Default clipboard shortcut works while Quick Search is disabled'
+    [QuickSearchProbe]::Keys(0x11,0x12,0x56); Wait-Closed $clipboardWindow
+    [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+    $panel = Wait-Window 'WinDock.Settings'; Click $panel 208; Click $panel 353
+    Click $panel 207
     Click $panel 330
     Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','QuickSearchEnabled',0,$config) -eq 1) 'Enabling search persists immediately'
     Assert (![QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,3,32)) 'Enabled feature registers its global shortcut'
@@ -337,6 +368,9 @@ try {
     Click $panel 201; Click $panel 215; Click $panel 207
     Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,234)) -eq 'Quick Search') 'English page updates immediately'
     [QuickSearchProbe]::Capture($panel,(Join-Path $outputFolder 'settings-en.png'))
+    Click $panel 208
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,234)) -eq 'Clipboard' -and
+        [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,353)) -eq 'Enable clipboard history') 'Clipboard settings follow the UI language'
     Click $panel 201; Click $panel 216; Click $panel 207
     [void](Send $panel 0x0010)
     Sample-Resources 'enabled_hidden'
@@ -362,8 +396,17 @@ try {
     if ($ClipboardFixture) {
         [void](Send $search 0x0010)
         [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
-        $panel = Wait-Window 'WinDock.Settings'; Click $panel 207; Click $panel 353
+        $panel = Wait-Window 'WinDock.Settings'; Click $panel 207; Click $panel 330; Click $panel 208
+        Assert ([QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,3,0x56)) 'Conflict fixture reserves the clipboard shortcut'
+        Click $panel 353
         Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchClipboardEnabled',0,$config) -eq 1) 'Clipboard enable setting saves immediately'
+        Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,359)) -match '占用') 'Shortcut conflict is shown without disabling clipboard monitoring'
+        [void][QuickSearchProbe]::UnregisterHotKey([IntPtr]::Zero,0x5740)
+        Click $panel 356; [QuickSearchProbe]::Keys(0x11,0x12,0x20)
+        Wait-DockTestState { [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,243)) -match '占用' } 'Clipboard accepts the configured search shortcut.'
+        Click $panel 356; [QuickSearchProbe]::Keys(0x77)
+        Wait-DockTestState { [QuickSearchProbe]::GetPrivateProfileInt('Dock','ClipboardHotkeyKey',0,$config) -eq 0x77 } 'Custom clipboard shortcut was not saved.'
+        Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchHotkeyKey',0,$config) -eq 32) 'Changing the clipboard shortcut preserves the search shortcut'
         [void](Send $panel 0x0010)
         $firstClip = "WinDock $token First`r`n第二行"
         [Windows.Forms.Clipboard]::SetText($firstClip)
@@ -371,9 +414,9 @@ try {
         $secondClip = "WinDock $token Second"
         [Windows.Forms.Clipboard]::SetText($secondClip)
         Start-Sleep -Milliseconds 150
-        $search = Open-Search
+        $search = Open-Search @(0x77)
         $list = [QuickSearchProbe]::GetDlgItem($search,102)
-        Click $search 107
+        Assert ([QuickSearchProbe]::Text($search) -eq '剪贴板' -and ![QuickSearchProbe]::IsWindowVisible([QuickSearchProbe]::GetDlgItem($search,105))) 'The clipboard shortcut opens a standalone history panel with search disabled'
         Assert ((Send $list 0x018b).ToInt32() -eq 2) 'Clipboard captures while search is closed and displays recent text without a query'
         $point = [QuickSearchProbe]::ItemPoint($list,1)
         [void][QuickSearchProbe]::PostMessage($list,0x0201,[IntPtr]1,$point)
@@ -384,13 +427,12 @@ try {
         Wait-Closed $search
         Assert ([Windows.Forms.Clipboard]::GetText() -ceq $firstClip) 'Double-click copies the original multiline text'
 
-        $search = Open-Search
+        $search = Open-Search @(0x77)
         $list = [QuickSearchProbe]::GetDlgItem($search,102)
-        Click $search 107
         Set-Query $search '第二行 first'
         Assert ((Send $list 0x018b).ToInt32() -eq 1) 'Clipboard search matches case-insensitive and CJK terms across lines'
         Set-Query $search ''
-        Invoke-ClipboardMenu $list 1 1
+        Invoke-ClipboardMenu $list 0 1
         Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 2 -and [Windows.Forms.Clipboard]::GetText() -ceq $secondClip } 'Right-click Copy did not complete.'
         Assert ([Windows.Forms.Clipboard]::GetText() -ceq $secondClip -and (Send $list 0x018b).ToInt32() -eq 2) 'Right-click Copy targets the clicked entry and keeps it in history'
         Invoke-ClipboardMenu $list 1 0
@@ -404,17 +446,96 @@ try {
         Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 } 'The open history did not capture the new text.'
         [QuickSearchProbe]::Keys(13); Wait-Closed $search
         Assert ([Windows.Forms.Clipboard]::GetText() -ceq $secondClip) 'The clipboard entry can also be copied with Enter'
+        $fixtureImage = [Drawing.Bitmap]::new(23,17)
+        try {
+            $fixtureImage.SetPixel(0,0,[Drawing.Color]::Red)
+            $fixtureImage.SetPixel(22,16,[Drawing.Color]::Lime)
+            [Windows.Forms.Clipboard]::SetImage($fixtureImage)
+            $search = Open-Search @(0x77)
+            $list = [QuickSearchProbe]::GetDlgItem($search,102)
+            Set-Query $search '图片 23×17'
+            Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 } 'A copied bitmap was not captured and searchable by size.'
+            Assert ([QuickSearchProbe]::ListItemText($list,0) -ceq '图片') 'The image row label omits dimensions'
+            [QuickSearchProbe]::Capture($search,(Join-Path $outputFolder 'clipboard-image-zh.png'))
+            $point = [QuickSearchProbe]::ItemPoint($list,0)
+            [Windows.Forms.Clipboard]::SetText($secondClip)
+            Wait-DockTestState { [QuickSearchProbe]::GetProp($search,'Nuvio.ClipboardResults') -eq [IntPtr]2 } 'Image row did not render after replacing the system clipboard.'
+            [void][QuickSearchProbe]::PostMessage($list,0x0203,[IntPtr]1,$point)
+            Wait-Closed $search
+            Assert (Test-ClipboardImage $fixtureImage) 'Double-click restores the image dimensions, orientation and pixel colors'
+
+            [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+            $panel = Wait-Window 'WinDock.Settings'; Click $panel 207; Click $panel 330; [void](Send $panel 0x0010)
+            $search = Open-Search
+            Click $search 107
+            $search = Wait-Window 'WinDock.QuickSearch'
+            $list = [QuickSearchProbe]::GetDlgItem($search,102)
+            Wait-DockTestState { [QuickSearchProbe]::GetProp($search,'Nuvio.ClipboardResults').ToInt32() -ge 3 } 'The clipboard SVG did not open the saved image and text history.'
+            Assert ([QuickSearchProbe]::Text($search) -eq '剪贴板') 'The clipboard SVG opens the same image and text history'
+            Set-Query $search '23×17'
+            [Windows.Forms.Clipboard]::SetText($secondClip)
+            Invoke-ClipboardMenu $list 0 1 3
+            Wait-DockTestState { (Test-ClipboardImage $fixtureImage) } 'Right-click Copy did not restore the image.'
+            Assert ((Send $list 0x018b).ToInt32() -eq 1) 'Right-click Copy keeps the image in history'
+            [Windows.Forms.Clipboard]::SetText($secondClip)
+            Invoke-ClipboardMenu $list 0 0 3
+            Wait-DockTestState { [QuickSearchProbe]::GetProp($search,'Nuvio.ClipboardResults') -eq [IntPtr]1 } 'Right-click Cut did not remove the image.'
+            Assert (Test-ClipboardImage $fixtureImage) 'Right-click Cut restores the image before removing it'
+            [void](Send $search 0x0010)
+        } finally { $fixtureImage.Dispose() }
         [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
-        $panel = Wait-Window 'WinDock.Settings'; Click $panel 207; Click $panel 353
+        $panel = Wait-Window 'WinDock.Settings'; Click $panel 208; Click $panel 353
         Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchClipboardEnabled',1,$config) -eq 0) 'Clipboard disable setting saves immediately'
+        Assert ([QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,0,0x77)) 'Disabling clipboard releases its custom shortcut'
+        [void][QuickSearchProbe]::UnregisterHotKey([IntPtr]::Zero,0x5740)
         [Windows.Forms.Clipboard]::SetText("WinDock $token Disabled")
         Start-Sleep -Milliseconds 150
         Click $panel 353; [void](Send $panel 0x0010)
         $search = Open-Search
-        $list = [QuickSearchProbe]::GetDlgItem($search,102)
         Click $search 107
-        Assert ((Send $list 0x018b).ToInt32() -eq 0) 'Disabling clears history and stops monitoring'
-        Click $search 105
+        $search = Wait-Window 'WinDock.QuickSearch'
+        $list = [QuickSearchProbe]::GetDlgItem($search,102)
+        Set-Query $search 'Second'
+        Assert ((Send $list 0x018b).ToInt32() -ge 1) 'Disabling and re-enabling preserves earlier history'
+        Set-Query $search "$token Disabled"
+        Assert ((Send $list 0x018b).ToInt32() -eq 0) 'Disabling stops clipboard monitoring'
+        [void](Send $search 0x0010)
+        $search = Open-Search
+        $list = [QuickSearchProbe]::GetDlgItem($search,102)
+    }
+    if ($ClipboardOnly) {
+        [void](Send $search 0x0010)
+        [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+        $panel = Wait-Window 'WinDock.Settings'; Click $panel 208
+        $enable = [QuickSearchProbe]::GetDlgItem($panel,353)
+        if ((Send $enable 0x00f0).ToInt32() -eq 0) { Click $panel 353 }
+        $shortcut = if ($ClipboardFixture) { @(0x77) } else { @(0x11,0x12,0x56) }
+        [void](Send $panel 0x0010)
+        $search = Open-Search
+        Click $search 107
+        $clipboardWindow = Wait-Window 'WinDock.QuickSearch'
+        Assert ([QuickSearchProbe]::Text($clipboardWindow) -eq '剪贴板' -and
+            ![QuickSearchProbe]::IsWindowVisible([QuickSearchProbe]::GetDlgItem($clipboardWindow,105))) 'SVG opens the standalone clipboard panel'
+        [QuickSearchProbe]::Keys($shortcut); Wait-Closed $clipboardWindow
+        [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+        $panel = Wait-Window 'WinDock.Settings'; Click $panel 208
+        Click $panel 356; [QuickSearchProbe]::Keys(0x11,0x12,0x20)
+        Wait-DockTestState { [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,243)) -match '占用' } 'Clipboard accepts the active search shortcut.'
+        Click $panel 356; [QuickSearchProbe]::Keys(0x76)
+        Wait-DockTestState { [QuickSearchProbe]::GetPrivateProfileInt('Dock','ClipboardHotkeyKey',0,$config) -eq 0x76 } 'Changing the clipboard shortcut did not persist.'
+        [void](Send $panel 0x0010)
+        Stop-Dock
+        Start-Dock
+        $clipboardWindow = Open-Search @(0x76)
+        Assert ([QuickSearchProbe]::Text($clipboardWindow) -eq '剪贴板') 'The custom clipboard shortcut survives restarting Nuvio'
+        if ($ClipboardFixture) {
+            Set-Query $clipboardWindow "$token Second"
+            Assert ([QuickSearchProbe]::GetProp($clipboardWindow,'Nuvio.ClipboardResults').ToInt32() -gt 1) 'Clipboard text survives restarting Nuvio'
+        }
+        $result = [ordered]@{ passed = $true; checks = $checks; clipboard_capture = [bool]$ClipboardFixture }
+        $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $Report -Encoding UTF8
+        $result | ConvertTo-Json -Depth 5
+        return
     }
     $emptyBounds = New-Object QuickSearchProbe+Rect
     [void][QuickSearchProbe]::GetClientRect($search,[ref]$emptyBounds)
@@ -538,26 +659,15 @@ try {
     Assert ([Math]::Abs([QuickSearchProbe]::WidthDip($search) - 540) -le 1) 'Configured width applies to horizontal search'
     $list = [QuickSearchProbe]::GetDlgItem($search,102)
     Assert ((Send $list 0x018b).ToInt64() -eq 0) 'Horizontal layout opens without default cards'
-    Set-Query $search 'Keyboard Detail Sample'
-    $detail = [QuickSearchProbe]::GetDlgItem($search,104)
-    Wait-DockTestState { [QuickSearchProbe]::IsWindowVisible($detail) } 'The full name of the selected result did not appear.'
-    $firstDetail = [QuickSearchProbe]::EditText($detail)
-    Assert ($firstDetail.StartsWith($longName) -and @($detailTargets | Where-Object { $firstDetail.EndsWith($_) }).Count -eq 1) "Selected grid card exposes its full name and target (actual: $firstDetail)"
-    [QuickSearchProbe]::Keys(0x27)
-    Wait-DockTestState { [QuickSearchProbe]::EditText($detail) -ne $firstDetail } 'Detail did not follow keyboard selection within the same row.'
-    $secondDetail = [QuickSearchProbe]::EditText($detail)
-    Assert ($secondDetail.StartsWith($longName) -and @($detailTargets | Where-Object { $secondDetail.EndsWith($_) }).Count -eq 1) "Same-name grid cards show distinct targets (actual: $secondDetail)"
+    Set-Query $search 'Keyboard Sample'
+    Wait-DockTestState { [QuickSearchProbe]::ListItemText($list,0).StartsWith($longName) } 'The long-name application did not appear.'
+    Assert ([QuickSearchProbe]::GetDlgItem($search,104) -eq [IntPtr]::Zero) 'Search results have no separate path display'
     [QuickSearchProbe]::Capture($search,(Join-Path $outputFolder 'search-long-name-zh.png'))
     [QuickSearchProbe]::Keys(0x09)
-    Wait-DockTestState { [QuickSearchProbe]::FocusedWindow() -eq $detail } 'Tab did not focus selected result details.'
-    [void](Send $detail 0x0102 88)
-    Assert ([QuickSearchProbe]::EditText($detail) -eq $secondDetail) 'Selected result details are read-only'
-    [QuickSearchProbe]::Keys(0x23)
-    Wait-DockTestState { ((Send $detail 0xb0).ToInt32() -band 0xffff) -eq $secondDetail.Length } 'End did not reach the end of the full target path.'
-    [QuickSearchProbe]::Capture($search,(Join-Path $outputFolder 'search-long-name-end-zh.png'))
+    Wait-DockTestState { [QuickSearchProbe]::FocusedWindow() -eq [QuickSearchProbe]::GetDlgItem($search,105) } 'Tab did not focus the application category.'
     [QuickSearchProbe]::Keys(0x10,0x09)
     Wait-DockTestState { [QuickSearchProbe]::FocusedWindow() -eq [QuickSearchProbe]::GetDlgItem($search,101) } 'Shift+Tab did not return focus to the search input.'
-    Assert $true 'Tab makes the full result accessible by keyboard and Shift+Tab returns to input'
+    Assert $true 'Tab focuses a category button and Shift+Tab returns to input'
     Set-Query $search '.exe'
     $first = [QuickSearchProbe]::ItemRect($list,0)
     $second = [QuickSearchProbe]::ItemRect($list,1)
@@ -664,7 +774,7 @@ try {
             Set-Query $search 'README.md'
             $clock.Restart(); Set-Query $search 'WinDock Search Fixture'
             Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 -and
-                [QuickSearchProbe]::EditText([QuickSearchProbe]::GetDlgItem($search,104)) -match 'WinDock Search Fixture' } 'Latest file query did not return its file' 2000
+                [QuickSearchProbe]::ListItemText($list,0) -match 'WinDock Search Fixture' } 'Latest file query did not return its file' 2000
             $fileTimes += $clock.Elapsed.TotalMilliseconds
         }
         Assert $true 'Rapid edits show the latest file query'

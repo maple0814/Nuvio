@@ -21,7 +21,7 @@ constexpr UINT_PTR installedAppScanTimer = 3;
 constexpr UINT_PTR installedAppSearchTimer = 4;
 constexpr UINT listIconReadyMessage = WM_APP + 43;
 enum ControlId {
-    tabDock = 200, tabAppearance, tabBackground, tabLanguage, tabAbout, tabBehavior, tabPinned, tabQuickSearch,
+    tabDock = 200, tabAppearance, tabBackground, tabLanguage, tabAbout, tabBehavior, tabPinned, tabQuickSearch, tabClipboard,
     sizeTrack = 210, opacityTrack, radiusTrack, autoHideCheck, colorCombo, languageEnglish, languageChinese,
     customColorButton = 219,
     sizeLabel = 220, opacityLabel, radiusLabel, colorLabel = 224, languageLabel,
@@ -41,11 +41,11 @@ enum ControlId {
     quickStatus, quickRefresh, quickTry, quickFolder, quickClearFolder, quickFolderPath, quickLayoutHint,
     quickLayoutLabel = 343, quickVertical, quickHorizontal,
     quickWidthLabel, quickWidthTrack, quickWidthValue, quickThemeLabel, quickThemeSystem, quickThemeLight, quickThemeDark,
-    quickClipboard,
-    updateButton = 360, updateStatusText
+    clipboardEnable, clipboardHotkeyLabel, clipboardHotkeyValue, clipboardChange, clipboardTry, clipboardSettingsHint, clipboardStatus,
+    updateButton = 360, updateStatusText, clipboardDirectoryLabel, clipboardDirectoryValue, clipboardDirectoryChange
 };
 // Keep existing page/control IDs stable; Background and Language now live in Appearance.
-constexpr int navigationOrder[]{0, 1, 6, 7, 5, 4};
+constexpr int navigationOrder[]{0, 1, 6, 7, 8, 5, 4};
 constexpr int pinnedListTop = 60, scannedListTop = 146, appListBottom = 374;
 constexpr int quickSourcesTop = 334;
 constexpr COLORREF backgroundPresets[] = {
@@ -111,6 +111,9 @@ void DrawNavigationSymbol(glass::Canvas& canvas, int page, float x, float y, D2D
     case 7:
         rim(1, 1, 13, 13, 6); line(11, 11, 18, 18);
         break;
+    case 8:
+        canvas.SvgIcon(IDR_ICON_SEARCH_CLIPBOARD, D2D1::Point2F(x, y), 18, color);
+        break;
     }
 }
 
@@ -154,21 +157,42 @@ bool App::ApplyQuickSearch() {
     quickSearch_->SetLanguage(language_);
     quickSearch_->SetHorizontalLayout(searchHorizontal_);
     quickSearch_->SetPresentation(searchWidth_, searchTheme_);
-    if (!quickSearch_->Configure(quickSearchEnabled_, searchHotkeyModifiers_, searchHotkeyKey_,
-        configPath_.parent_path() / L"quick-search-v1.cache", pins_, searchAppDirectory_)) return false;
-    quickSearch_->SetClipboardHistory(searchClipboardEnabled_);
-    return true;
+    return quickSearch_->Configure(quickSearchEnabled_, searchHotkeyModifiers_, searchHotkeyKey_,
+        configPath_.parent_path() / L"quick-search-v1.cache", pins_, searchAppDirectory_);
+}
+
+void App::ApplyClipboard() {
+    if (!quickSearch_) return;
+    quickSearch_->SetClipboardHistory(clipboardEnabled_, clipboardDirectory_);
+    quickSearch_->ConfigureClipboardHotkey(clipboardHotkeyModifiers_, clipboardHotkeyKey_);
 }
 
 void App::UpdateQuickSearchSettings() {
-    if (!settingsWindow_ || settingsPage_ != 7) return;
+    if (!settingsWindow_ || (settingsPage_ != 7 && settingsPage_ != 8)) return;
     const auto& text = SearchTexts(language_);
     const auto set = [&](int id, const wchar_t* value) { SetWindowTextW(Control(settingsWindow_, id), value); };
+    if (settingsPage_ == 8) {
+        const auto& labels = ClipboardTexts(language_);
+        const auto shortcut = SearchHotkeyName(clipboardHotkeyModifiers_, clipboardHotkeyKey_);
+        const bool listening = quickSearch_ && quickSearch_->ClipboardListening();
+        const bool registered = quickSearch_ && quickSearch_->ClipboardHotkeyAvailable();
+        const auto problem = quickSearch_ ? quickSearch_->ClipboardProblem() : nullptr;
+        set(clipboardEnable, text.clipboardEnable);
+        set(clipboardHotkeyLabel, text.hotkey); set(clipboardHotkeyValue, shortcut.c_str());
+        set(clipboardChange, recordingHotkey_ == HotkeyRecording::Clipboard ? text.recording : text.changeHotkey);
+        set(clipboardTry, text.clipboardTry); set(clipboardSettingsHint, text.clipboardSettingsHint);
+        set(clipboardDirectoryLabel, labels.directory);
+        set(clipboardDirectoryValue, clipboardDirectory_.empty() ? labels.noDirectory : clipboardDirectory_.c_str());
+        set(clipboardDirectoryChange, labels.chooseDirectory);
+        set(clipboardStatus, !clipboardEnabled_ ? L"" : problem ? problem : !listening ? text.clipboardUnavailable : !registered ? text.conflict : L"");
+        SendMessageW(Control(settingsWindow_, clipboardEnable), BM_SETCHECK, clipboardEnabled_ ? BST_CHECKED : BST_UNCHECKED, 0);
+        EnableWindow(Control(settingsWindow_, clipboardTry), listening);
+        return;
+    }
     set(quickEnable, text.enable); set(quickHotkeyLabel, text.hotkey);
-    set(quickClipboard, text.clipboardEnable);
     const auto shortcut = SearchHotkeyName(searchHotkeyModifiers_, searchHotkeyKey_);
     set(quickHotkeyValue, shortcut.c_str());
-    set(quickChange, recordingSearchHotkey_ ? text.recording : text.changeHotkey);
+    set(quickChange, recordingHotkey_ == HotkeyRecording::Search ? text.recording : text.changeHotkey);
     set(quickRefresh, text.refresh); set(quickTry, text.trySearch);
     set(quickFolder, text.folder); set(quickClearFolder, text.clearFolder);
     set(quickLayoutHint, text.layoutHint);
@@ -190,7 +214,6 @@ void App::UpdateQuickSearchSettings() {
         L"开始菜单 + Windows 应用目录" : L"Start menu + Windows applications") : searchAppDirectory_.wstring();
     set(quickFolderPath, source.c_str());
     SendMessageW(Control(settingsWindow_, quickEnable), BM_SETCHECK, quickSearchEnabled_ ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(Control(settingsWindow_, quickClipboard), BM_SETCHECK, searchClipboardEnabled_ ? BST_CHECKED : BST_UNCHECKED, 0);
     const bool available = quickSearch_ && quickSearch_->Available();
     const auto count = quickSearch_ ? quickSearch_->ApplicationCount() : 0;
     const std::wstring status = !quickSearchEnabled_ ? text.disabled : !available ? text.conflict :
@@ -201,18 +224,26 @@ void App::UpdateQuickSearchSettings() {
     EnableWindow(Control(settingsWindow_, quickClearFolder), !searchAppDirectory_.empty());
 }
 
+void App::FinishHotkeyRecording(const wchar_t* feedback) {
+    recordingHotkey_ = HotkeyRecording::None;
+    UpdateQuickSearchSettings();
+    if (feedback && settingsWindow_) SetWindowTextW(Control(settingsWindow_, feedbackText), feedback);
+}
+
 bool App::CaptureSearchHotkey(const MSG& message) {
-    if (!recordingSearchHotkey_) return false;
-    if (!settingsWindow_ || GetFocus() != Control(settingsWindow_, quickChange)) {
-        recordingSearchHotkey_ = false; UpdateQuickSearchSettings(); return false;
+    if (recordingHotkey_ == HotkeyRecording::None) return false;
+    const bool clipboard = recordingHotkey_ == HotkeyRecording::Clipboard;
+    if (!settingsWindow_ || GetFocus() != Control(settingsWindow_, clipboard ? clipboardChange : quickChange)) {
+        FinishHotkeyRecording(); return false;
     }
     if (message.message != WM_KEYDOWN && message.message != WM_SYSKEYDOWN &&
         message.message != WM_KEYUP && message.message != WM_SYSKEYUP) return false;
     const auto key = static_cast<UINT>(message.wParam);
     if (key == VK_ESCAPE || key == VK_TAB) {
-        recordingSearchHotkey_ = false; UpdateQuickSearchSettings(); return key == VK_ESCAPE;
+        FinishHotkeyRecording(); return key == VK_ESCAPE;
     }
     if (key == VK_CONTROL || key == VK_SHIFT || key == VK_MENU || key == VK_LWIN || key == VK_RWIN) return true;
+    if (message.message == WM_KEYUP || message.message == WM_SYSKEYUP) return true;
     UINT modifiers = 0;
     if (GetKeyState(VK_CONTROL) & 0x8000) modifiers |= MOD_CONTROL;
     if (GetKeyState(VK_MENU) & 0x8000) modifiers |= MOD_ALT;
@@ -221,22 +252,32 @@ bool App::CaptureSearchHotkey(const MSG& message) {
     if (!ValidSearchHotkey(modifiers, key)) {
         SetWindowTextW(Control(settingsWindow_, feedbackText), SearchTexts(language_).invalidHotkey); return true;
     }
-    const UINT oldModifiers = searchHotkeyModifiers_, oldKey = searchHotkeyKey_;
-    searchHotkeyModifiers_ = modifiers; searchHotkeyKey_ = key;
-    recordingSearchHotkey_ = false;
+    const auto& texts = SearchTexts(language_);
+    const UINT otherModifiers = clipboard ? searchHotkeyModifiers_ : clipboardHotkeyModifiers_;
+    const UINT otherKey = clipboard ? searchHotkeyKey_ : clipboardHotkeyKey_;
+    if (modifiers == otherModifiers && key == otherKey) {
+        FinishHotkeyRecording(texts.conflict); return true;
+    }
+    auto& savedModifiers = clipboard ? clipboardHotkeyModifiers_ : searchHotkeyModifiers_;
+    auto& savedKey = clipboard ? clipboardHotkeyKey_ : searchHotkeyKey_;
+    const UINT oldModifiers = savedModifiers, oldKey = savedKey;
+    savedModifiers = modifiers; savedKey = key;
+    const auto apply = [&]() {
+        return clipboard ? quickSearch_ && quickSearch_->ConfigureClipboardHotkey(savedModifiers, savedKey) : ApplyQuickSearch();
+    };
+    recordingHotkey_ = HotkeyRecording::None;
     try {
-        if (!ApplyQuickSearch()) {
-            searchHotkeyModifiers_ = oldModifiers; searchHotkeyKey_ = oldKey;
-            UpdateQuickSearchSettings();
-            SetWindowTextW(Control(settingsWindow_, feedbackText), SearchTexts(language_).conflict); return true;
+        if (!apply()) {
+            savedModifiers = oldModifiers; savedKey = oldKey;
+            FinishHotkeyRecording(texts.conflict); return true;
         }
         CommitPanelSettings();
     } catch (...) {
-        searchHotkeyModifiers_ = oldModifiers; searchHotkeyKey_ = oldKey;
-        ApplyQuickSearch();
-        SetWindowTextW(Control(settingsWindow_, feedbackText), Texts(language_).footerSaveError);
+        savedModifiers = oldModifiers; savedKey = oldKey;
+        apply();
+        FinishHotkeyRecording(Texts(language_).footerSaveError); return true;
     }
-    UpdateQuickSearchSettings();
+    FinishHotkeyRecording();
     return true;
 }
 
@@ -260,6 +301,56 @@ void App::ChooseQuickSearchDirectory() {
     try { ApplyQuickSearch(); CommitPanelSettings(); }
     catch (...) { searchAppDirectory_ = previous; ApplyQuickSearch(); throw; }
     UpdateQuickSearchSettings();
+}
+
+std::filesystem::path App::DefaultClipboardDirectory() const {
+#if WINDOCK_HAS_UPDATER
+    if (options_.profileDirectory.empty()) {
+        std::wstring executable(32768, L'\0');
+        const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+        if (length && length < executable.size()) {
+            executable.resize(length);
+            const auto binary = std::filesystem::path(executable).parent_path();
+            std::error_code error;
+            if (_wcsicmp(binary.filename().c_str(), L"current") == 0 &&
+                std::filesystem::exists(binary / L"sq.version", error)) {
+                return binary.parent_path() / L"ClipboardHistory";
+            }
+        }
+    }
+#endif
+    return configPath_.parent_path();
+}
+
+std::filesystem::path App::PickClipboardDirectory() {
+    const auto& text = ClipboardTexts(language_);
+    Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
+    Check(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(picker.GetAddressOf())), "Clipboard folder dialog");
+    FILEOPENDIALOGOPTIONS flags{};
+    Check(picker->GetOptions(&flags), "Clipboard folder options");
+    Check(picker->SetOptions(flags | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+        FOS_NOCHANGEDIR | FOS_DONTADDTORECENT), "Clipboard folder options");
+    Check(picker->SetTitle(text.selectDirectory), "Clipboard folder title");
+    auto initial = clipboardDirectory_.empty() ? DefaultClipboardDirectory() : clipboardDirectory_;
+    if (!PrepareClipboardDirectory(initial)) initial = configPath_.parent_path();
+    Microsoft::WRL::ComPtr<IShellItem> folder;
+    if (SUCCEEDED(SHCreateItemFromParsingName(initial.c_str(), nullptr, IID_PPV_ARGS(folder.GetAddressOf()))))
+        picker->SetFolder(folder.Get());
+    const auto result = picker->Show(settingsWindow_);
+    if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return {};
+    Check(result, "Choose clipboard folder");
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    Check(picker->GetResult(item.GetAddressOf()), "Selected clipboard folder");
+    PWSTR path = nullptr;
+    Check(item->GetDisplayName(SIGDN_FILESYSPATH, &path), "Clipboard folder path");
+    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> ownedPath(path, CoTaskMemFree);
+    const std::filesystem::path selected(ownedPath.get());
+    if (!PrepareClipboardDirectory(selected)) {
+        MessageBoxW(settingsWindow_, text.directoryError, SearchTexts(language_).clipboardTitle, MB_OK | MB_ICONWARNING);
+        return {};
+    }
+    return selected;
 }
 
 bool App::ChooseBackgroundColor() {
@@ -500,7 +591,6 @@ void App::CreateSettingsPageControls(HWND window) {
     case 7: {
         const auto& text = SearchTexts(language_);
         create(L"BUTTON", text.enable, WS_TABSTOP | BS_AUTOCHECKBOX, quickEnable);
-        create(L"BUTTON", text.clipboardEnable, WS_TABSTOP | BS_AUTOCHECKBOX, quickClipboard);
         for (const int id : {quickHotkeyLabel, quickHotkeyValue, quickLayoutLabel, quickLayoutHint, quickWidthLabel})
             create(L"STATIC", L"", SS_LEFT, id);
         for (const int id : {quickTry, quickChange, quickVertical, quickHorizontal})
@@ -513,13 +603,22 @@ void App::CreateSettingsPageControls(HWND window) {
         UpdateQuickSearchSettings();
         break;
     }
+    case 8:
+        create(L"BUTTON", L"", WS_TABSTOP | BS_AUTOCHECKBOX, clipboardEnable);
+        for (const int id : {clipboardHotkeyLabel, clipboardHotkeyValue, clipboardSettingsHint, clipboardStatus, clipboardDirectoryLabel})
+            create(L"STATIC", L"", SS_LEFT, id);
+        create(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS | SS_NOPREFIX, clipboardDirectoryValue);
+        for (const int id : {clipboardChange, clipboardTry, clipboardDirectoryChange})
+            create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, id);
+        UpdateQuickSearchSettings();
+        break;
     default:
         throw std::runtime_error("Unknown settings page");
     }
 }
 
 void App::DestroySettingsPageControls() {
-    recordingSearchHotkey_ = false;
+    recordingHotkey_ = HotkeyRecording::None;
     if (settingsIcons_) settingsIcons_->Clear();
     for (const HWND control : settingsPageControls_) {
         if (IsWindow(control)) DestroyWindow(control);
@@ -549,7 +648,7 @@ void App::LayoutSettings(HWND window) {
     const int right = contentLeft + contentWidth;
     const int controlWidth = 254;
     const int controlLeft = right - controlWidth;
-    const bool headerAction = settingsPage_ == 1 || settingsPage_ == 7 || (settingsPage_ == 6 && !showingInstalledApps_);
+    const bool headerAction = settingsPage_ == 1 || settingsPage_ == 7 || settingsPage_ == 8 || (settingsPage_ == 6 && !showingInstalledApps_);
     place(pageTitle, contentLeft, 12, contentWidth - (headerAction ? 168 : 0), 32);
     const auto sliderRow = [&](int label, int track, int value, int y) {
         place(label, contentLeft, y, controlLeft - contentLeft - 8, 28);
@@ -634,7 +733,6 @@ void App::LayoutSettings(HWND window) {
     case 7:
         place(quickTry, right - 108, 14, 108, 28);
         switchRow(quickEnable, 56);
-        switchRow(quickClipboard, 120);
         place(quickHotkeyLabel, contentLeft, 92, 105, 28);
         place(quickHotkeyValue, contentLeft + 111, 94, contentWidth - 305, 24);
         place(quickChange, right - 184, 92, 184, 28);
@@ -651,6 +749,18 @@ void App::LayoutSettings(HWND window) {
         place(quickFolder, contentLeft, quickSourcesTop + 49, 152, 28);
         place(quickClearFolder, contentLeft + 160, quickSourcesTop + 49, 110, 28);
         place(quickRefresh, right - 116, quickSourcesTop + 49, 116, 28);
+        break;
+    case 8:
+        place(clipboardTry, right - 132, 14, 132, 28);
+        switchRow(clipboardEnable, 56);
+        place(clipboardHotkeyLabel, contentLeft, 92, 105, 28);
+        place(clipboardHotkeyValue, contentLeft + 111, 94, contentWidth - 305, 24);
+        place(clipboardChange, right - 184, 92, 184, 28);
+        place(clipboardSettingsHint, contentLeft, 138, contentWidth, 48);
+        place(clipboardDirectoryLabel, contentLeft, 188, 175, 23);
+        place(clipboardDirectoryValue, contentLeft, 217, contentWidth - 156, 27);
+        place(clipboardDirectoryChange, right - 146, 210, 146, 28);
+        place(clipboardStatus, contentLeft, 252, contentWidth, 38);
         break;
     }
     place(feedbackText, contentLeft, height - 26, contentWidth, 22);
@@ -726,7 +836,7 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
     const bool slider = id == sizeTrack || id == opacityTrack || id == borderOpacityTrack || id == radiusTrack || id == quickWidthTrack;
     const bool toggle = id == autoHideCheck || id == hideTaskbarCheck ||
         id == showSettingsCheck || id == showDesktopCheck || id == fullscreenCheck || id == showTrayIconCheck ||
-        id == followMouseMonitorCheck || id == quickEnable || id == quickClipboard;
+        id == followMouseMonitorCheck || id == quickEnable || id == clipboardEnable;
     const bool checked = toggle && SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
     RECT channel{}, thumb{};
     if (slider) {
@@ -754,9 +864,10 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
     const auto bounds = D2D1::RectF(1, 1, width - 1, height - 1);
     if (_wcsicmp(className, L"STATIC") == 0) {
         const bool muted = id == scanSource || id == hideTaskbarHint || id == feedbackText || id == followMouseMonitorHint ||
-            id == pinnedHint || id == quickStatus || id == quickLayoutHint || id == quickFolderPath;
+            id == pinnedHint || id == quickStatus || id == quickLayoutHint || id == quickFolderPath ||
+            id == clipboardSettingsHint || id == clipboardStatus;
         const bool value = id == sizeValue || id == opacityValue || id == borderOpacityValue || id == radiusValue || id == quickWidthValue;
-        const bool shortcut = id == quickHotkeyValue;
+        const bool shortcut = id == quickHotkeyValue || id == clipboardHotkeyValue;
         const bool section = id == systemItemsLabel;
         if (shortcut) canvas.Round(bounds, 5, glass::Color(settingsTheme::panelSidebar));
         canvas.Text(label, D2D1::RectF(shortcut ? 8.0f : 0.0f, 0, shortcut ? width - 8 : width, height),
@@ -764,7 +875,8 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
             id == pageTitle ? glass::Font::Title : section || value || shortcut ? glass::Font::Section :
                 muted ? glass::Font::Detail : glass::Font::Body,
             value || id == quickStatus ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING,
-            id == aboutText || id == followMouseMonitorHint || id == feedbackText || id == quickLayoutHint || id == updateStatusText);
+            id == aboutText || id == followMouseMonitorHint || id == feedbackText || id == quickLayoutHint || id == updateStatusText ||
+                id == clipboardSettingsHint || id == clipboardStatus);
         return;
     }
     if (slider) {
@@ -804,7 +916,7 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
         canvas.Line(width - 18, height * 0.5f + 2, width - 14, height * 0.5f - 2, text, 1.5f);
         return;
     }
-    const bool tab = id >= tabDock && id <= tabQuickSearch;
+    const bool tab = id >= tabDock && id <= tabClipboard;
     const bool language = id == languageEnglish || id == languageChinese;
     const bool material = id >= materialSolid && id <= materialClear;
     const bool selectedLayout = id == (searchHorizontal_ ? quickHorizontal : quickVertical);
@@ -1261,22 +1373,22 @@ void App::UpdateVersionControls() {
     const bool chinese = language_ == Language::Chinese;
     const auto about = std::wstring(L"Nuvio " WINDOCK_VERSION_TEXT L"\r\n") + Texts(language_).aboutText;
     SetWindowTextW(Control(settingsWindow_, aboutText), about.c_str());
-    const auto status = updateStatus_ ? updateStatus_->load() :
-        (UpdatesEnabled() && options_.profileDirectory.empty() ? UpdateStatus::Failed : UpdateStatus::Unavailable);
+    const auto status = CurrentUpdateStatus();
     const wchar_t* message = L"";
     switch (status) {
     case UpdateStatus::Unavailable:
-#if WINDOCK_PORTABLE
-        message = chinese ? L"更新便携版时，请退出 Nuvio，然后替换 EXE。" : L"To update the portable edition, quit Nuvio and replace the EXE.";
-#else
-        message = chinese ? L"请使用 GitHub Releases 安装包启用自动更新。" : L"Install from GitHub Releases to enable automatic updates.";
-#endif
+        message = chinese ? L"当前会话无法检查更新。" : L"Update checks are unavailable in this session.";
+        break;
+    case UpdateStatus::Idle:
         break;
     case UpdateStatus::Checking:
-        message = chinese ? L"正在检查并下载更新…" : L"Checking for and downloading updates…";
+        message = chinese ? L"正在检查更新…" : L"Checking for updates…";
         break;
     case UpdateStatus::Current:
         message = chinese ? L"已是最新稳定版。" : L"You're running the latest stable release.";
+        break;
+    case UpdateStatus::Available:
+        message = chinese ? L"发现新版本，可前往 GitHub 下载。" : L"A new version is available to download from GitHub.";
         break;
     case UpdateStatus::Ready:
         message = chinese ? L"更新已下载。退出并重新打开 Nuvio 即可安装。" : L"Update downloaded. Quit and reopen Nuvio to install it.";
@@ -1287,8 +1399,10 @@ void App::UpdateVersionControls() {
     }
     SetWindowTextW(Control(settingsWindow_, updateStatusText), message);
     const HWND button = Control(settingsWindow_, updateButton);
-    SetWindowTextW(button, chinese ? L"检查更新" : L"Check for updates");
-    EnableWindow(button, status == UpdateStatus::Current || status == UpdateStatus::Failed);
+    SetWindowTextW(button, status == UpdateStatus::Available ? (chinese ? L"下载更新" : L"Download update") :
+        (chinese ? L"检查更新" : L"Check for updates"));
+    EnableWindow(button, status == UpdateStatus::Idle || status == UpdateStatus::Current ||
+        status == UpdateStatus::Available || status == UpdateStatus::Failed);
 }
 
 void App::UpdateSettingsPage() {
@@ -1408,13 +1522,20 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         const int notification = HIWORD(wparam);
-        if (id == quickClipboard) {
-            const bool previous = searchClipboardEnabled_;
-            searchClipboardEnabled_ = SendMessageW(Control(window, quickClipboard), BM_GETCHECK, 0, 0) == BST_CHECKED;
+        if (id == clipboardEnable || id == clipboardDirectoryChange) {
+            const bool previous = clipboardEnabled_;
+            const auto previousDirectory = clipboardDirectory_;
+            const bool enabled = id == clipboardDirectoryChange ? previous :
+                SendMessageW(Control(window, clipboardEnable), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (id == clipboardDirectoryChange || (enabled && clipboardDirectory_.empty())) {
+                auto selected = PickClipboardDirectory();
+                if (selected.empty()) { UpdateQuickSearchSettings(); return 0; }
+                clipboardDirectory_ = std::move(selected);
+            }
+            clipboardEnabled_ = enabled;
             try { CommitPanelSettings(); }
-            catch (...) { searchClipboardEnabled_ = previous; UpdateQuickSearchSettings(); throw; }
-            const bool available = quickSearch_ && quickSearch_->SetClipboardHistory(searchClipboardEnabled_);
-            SetWindowTextW(Control(window, feedbackText), available ? L"" : SearchTexts(language_).clipboardUnavailable);
+            catch (...) { clipboardEnabled_ = previous; clipboardDirectory_ = previousDirectory; UpdateQuickSearchSettings(); throw; }
+            ApplyClipboard();
             UpdateQuickSearchSettings();
             return 0;
         }
@@ -1450,8 +1571,10 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             UpdateQuickSearchSettings();
             return 0;
         }
-        if (id == quickChange) {
-            recordingSearchHotkey_ = true; SetFocus(Control(window, quickChange));
+        if (id == quickChange || id == clipboardChange) {
+            recordingHotkey_ = id == quickChange ? HotkeyRecording::Search : HotkeyRecording::Clipboard;
+            SetFocus(Control(window, id));
+            SetWindowTextW(Control(window, feedbackText), L"");
             UpdateQuickSearchSettings(); return 0;
         }
         if (id == quickRefresh) {
@@ -1459,6 +1582,7 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             SetWindowTextW(Control(window, quickStatus), SearchTexts(language_).loading); return 0;
         }
         if (id == quickTry) { if (quickSearch_) quickSearch_->Toggle(); return 0; }
+        if (id == clipboardTry) { if (quickSearch_) quickSearch_->ToggleClipboard(); return 0; }
         if (id == quickFolder) { ChooseQuickSearchDirectory(); return 0; }
         if (id == quickClearFolder) {
             const auto previous = searchAppDirectory_; searchAppDirectory_.clear();
@@ -1595,7 +1719,7 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             UpdateSettingsLanguage();
             RefreshApplications();
             CommitPanelSettings();
-        } else if (id >= tabDock && id <= tabQuickSearch &&
+        } else if (id >= tabDock && id <= tabClipboard &&
             std::find(std::begin(navigationOrder), std::end(navigationOrder), id - tabDock) != std::end(navigationOrder)) {
             if (settingsPage_ == id - tabDock) return 0;
             if (settingsDirty_) CommitPanelSettings();
@@ -1673,7 +1797,11 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             const auto description = MemoryDescription(language_);
             MessageBoxW(window, description.c_str(), Texts(language_).resourceTitle, MB_OK | MB_ICONINFORMATION);
         } else if (id == updateButton) {
-            StartUpdateCheck();
+            if (CurrentUpdateStatus() == UpdateStatus::Available) {
+                ShellExecuteW(window, L"open", WINDOCK_LATEST_RELEASE_URL, nullptr, nullptr, SW_SHOWNORMAL);
+            } else {
+                StartUpdateCheck();
+            }
         } else if (id == IDCANCEL) {
             SendMessageW(window, WM_CLOSE, 0, 0);
         }
@@ -1725,7 +1853,7 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
         DestroyWindow(window);
         return 0;
     case WM_NCDESTROY: {
-        recordingSearchHotkey_ = false;
+        recordingHotkey_ = HotkeyRecording::None;
         settingsIcons_.reset();
         installedAppScanThread_.request_stop();
         if (installedAppScanThread_.joinable()) installedAppScanThread_.detach();

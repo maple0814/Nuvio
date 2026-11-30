@@ -202,7 +202,7 @@ void App::LoadSettings() {
     showTrayIcon_ = GetPrivateProfileIntW(L"Dock", L"ShowTrayIcon", 1, configPath_.c_str()) != 0;
     followMouseMonitor_ = GetPrivateProfileIntW(L"Dock", L"FollowMouseMonitor", 1, configPath_.c_str()) != 0;
     quickSearchEnabled_ = GetPrivateProfileIntW(L"Dock", L"QuickSearchEnabled", 0, configPath_.c_str()) != 0;
-    searchClipboardEnabled_ = GetPrivateProfileIntW(L"Dock", L"SearchClipboardEnabled", 0, configPath_.c_str()) != 0;
+    clipboardEnabled_ = GetPrivateProfileIntW(L"Dock", L"SearchClipboardEnabled", 0, configPath_.c_str()) != 0;
     searchHorizontal_ = GetPrivateProfileIntW(L"Dock", L"SearchHorizontal", 0, configPath_.c_str()) != 0;
     searchWidth_ = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Dock", L"SearchWidth", defaultSearchWidth, configPath_.c_str())),
         minSearchWidth, maxSearchWidth);
@@ -213,9 +213,18 @@ void App::LoadSettings() {
     if (!ValidSearchHotkey(searchHotkeyModifiers_, searchHotkeyKey_)) {
         searchHotkeyModifiers_ = MOD_CONTROL | MOD_ALT; searchHotkeyKey_ = VK_SPACE;
     }
+    clipboardHotkeyModifiers_ = GetPrivateProfileIntW(L"Dock", L"ClipboardHotkeyModifiers", MOD_CONTROL | MOD_ALT, configPath_.c_str());
+    clipboardHotkeyKey_ = GetPrivateProfileIntW(L"Dock", L"ClipboardHotkeyKey", 'V', configPath_.c_str());
+    if (!ValidSearchHotkey(clipboardHotkeyModifiers_, clipboardHotkeyKey_)) {
+        clipboardHotkeyModifiers_ = MOD_CONTROL | MOD_ALT; clipboardHotkeyKey_ = 'V';
+    }
     wchar_t searchDirectory[32768]{};
     GetPrivateProfileStringW(L"Dock", L"SearchAppDirectory", L"", searchDirectory, 32768, configPath_.c_str());
     searchAppDirectory_ = searchDirectory;
+    GetPrivateProfileStringW(L"Dock", L"ClipboardHistoryDirectory", L"", searchDirectory, 32768, configPath_.c_str());
+    clipboardDirectory_ = searchDirectory;
+    if (!clipboardDirectory_.is_absolute()) clipboardDirectory_.clear();
+    if (clipboardDirectory_.empty()) clipboardEnabled_ = false;
     const UINT size = GetPrivateProfileIntW(L"Dock", L"IconSize", 54, configPath_.c_str());
     requestedIconSize_ = static_cast<float>(std::clamp(size, 36u, 72u));
     const UINT opacity = GetPrivateProfileIntW(L"Dock", L"Opacity", 80, configPath_.c_str());
@@ -341,7 +350,10 @@ void App::SaveSettings() {
         {L"HideWindowsTaskbar", hideWindowsTaskbar_ ? L"1" : L"0"},
         {L"ShowTrayIcon", showTrayIcon_ ? L"1" : L"0"},
         {L"QuickSearchEnabled", quickSearchEnabled_ ? L"1" : L"0"},
-        {L"SearchClipboardEnabled", searchClipboardEnabled_ ? L"1" : L"0"},
+        {L"SearchClipboardEnabled", clipboardEnabled_ ? L"1" : L"0"},
+        {L"ClipboardHistoryDirectory", clipboardDirectory_.wstring()},
+        {L"ClipboardHotkeyModifiers", std::to_wstring(clipboardHotkeyModifiers_)},
+        {L"ClipboardHotkeyKey", std::to_wstring(clipboardHotkeyKey_)},
         {L"SearchHorizontal", searchHorizontal_ ? L"1" : L"0"},
         {L"SearchWidth", std::to_wstring(searchWidth_)}, {L"SearchTheme", std::to_wstring(static_cast<int>(searchTheme_))},
         {L"SearchHotkeyModifiers", std::to_wstring(searchHotkeyModifiers_)},
@@ -434,6 +446,7 @@ int App::Run(HINSTANCE instance) {
             return OpenSearchApplication(entry, newInstance, error);
         });
         ApplyQuickSearch();
+        ApplyClipboard();
     }
     taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
     renderer_.Initialize(window_);
@@ -490,12 +503,14 @@ int App::Run(HINSTANCE instance) {
     return exitCode;
 }
 
+UpdateStatus App::CurrentUpdateStatus() const noexcept {
+    if (options_.smokeTest || !options_.profileDirectory.empty()) return UpdateStatus::Unavailable;
+    return updateStatus_ ? updateStatus_->load() : UpdateStatus::Idle;
+}
+
 void App::StartUpdateCheck() {
-    if (!UpdatesEnabled() || options_.smokeTest || !options_.profileDirectory.empty()) return;
-    if (updateStatus_) {
-        const auto status = updateStatus_->load();
-        if (status == UpdateStatus::Checking || status == UpdateStatus::Ready || status == UpdateStatus::Unavailable) return;
-    }
+    const auto status = CurrentUpdateStatus();
+    if (status == UpdateStatus::Checking || status == UpdateStatus::Ready || status == UpdateStatus::Unavailable) return;
     try {
         updateStatus_ = CheckForUpdates(window_);
     } catch (...) {
@@ -1065,11 +1080,18 @@ LRESULT CALLBACK App::WindowProc(HWND window, UINT message, WPARAM wparam, LPARA
 }
 
 LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
-    if (message == WM_HOTKEY && recordingSearchHotkey_) {
-        recordingSearchHotkey_ = false; UpdateQuickSearchSettings(); return 0;
+    if (message == WM_HOTKEY && recordingHotkey_ != HotkeyRecording::None) {
+        if (LOWORD(lparam) != 0 || HIWORD(lparam) != 0) {
+            const bool recordingClipboard = recordingHotkey_ == HotkeyRecording::Clipboard;
+            const UINT modifiers = LOWORD(lparam), key = HIWORD(lparam);
+            const bool same = recordingClipboard ? modifiers == clipboardHotkeyModifiers_ && key == clipboardHotkeyKey_ :
+                modifiers == searchHotkeyModifiers_ && key == searchHotkeyKey_;
+            FinishHotkeyRecording(same ? L"" : SearchTexts(language_).conflict);
+        }
+        return 0;
     }
     if (quickSearch_ && quickSearch_->HandleMessage(message, wparam)) {
-        if (message == quickSearchCatalogMessage) UpdateQuickSearchSettings();
+        if (message == quickSearchCatalogMessage || message == clipboardLogMessage) UpdateQuickSearchSettings();
         return 0;
     }
     if (message == activateSettingsMessage) {
@@ -1077,10 +1099,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     if (message == updateCheckedMessage) {
-        if (updateStatus_) {
-            const auto status = updateStatus_->load();
-            if (status == UpdateStatus::Ready || status == UpdateStatus::Unavailable) KillTimer(window_, updateTimer);
-        }
+        if (CurrentUpdateStatus() == UpdateStatus::Ready) KillTimer(window_, updateTimer);
         UpdateVersionControls();
         return 0;
     }

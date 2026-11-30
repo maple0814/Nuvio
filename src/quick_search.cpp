@@ -1,10 +1,12 @@
 // Hallmark pre-emit critique: P5 H5 E4 S5 R5 V4; translucent capsule, circular controls, and a separate results panel.
 #include "quick_search.hpp"
+#include "clipboard_image.hpp"
 #include "settings_theme.hpp"
 #include "resource_ids.h"
 
 #include <commctrl.h>
 #include <shellapi.h>
+#include <uxtheme.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <cstring>
@@ -13,15 +15,17 @@
 namespace dock {
 namespace {
 constexpr wchar_t searchClass[] = L"WinDock.QuickSearch";
-constexpr int searchEdit = 101, searchList = 102, searchStatus = 103, searchDetail = 104;
+constexpr int searchEdit = 101, searchList = 102, searchStatus = 103;
 constexpr int firstCategory = 105;
+constexpr int historyType = 108, historyPeriod = 109, historyReset = 110, historyFrom = 111, historyUntil = 112;
+constexpr int historyPrevious = 113, historyNext = 114, historyPage = 115, historyPreview = 116;
 constexpr std::array<UINT, 3> categoryIcons{IDR_ICON_SEARCH_APPLICATION, IDR_ICON_SEARCH_FOLDER, IDR_ICON_SEARCH_CLIPBOARD};
 constexpr int listInset = 14, panelTop = 56, listTop = 68, bottomPadding = 14;
-constexpr int detailHeight = 24, detailHintWidth = 34;
 constexpr int inputTop = 2, categorySize = 44, categoryGap = 8, inputFontSize = 18;
 constexpr int panelRadius = 14;
 constexpr int statusGap = 6, statusLineHeight = 20;
 constexpr int rowHeight = 42, tileHeight = 90, tileWidth = 96, maxRows = 6, maxGridRows = 3;
+constexpr int historyBarHeight = 40, historyControlHeight = 30, historyOptionHeight = 28, historyPreviewHeight = 104;
 constexpr COLORREF darkSurface = RGB(54, 54, 54), darkInput = RGB(41, 41, 41), darkHighlight = RGB(83, 83, 83);
 constexpr COLORREF darkMuted = RGB(194, 194, 194), darkBorder = RGB(89, 89, 89), darkAccent = RGB(146, 193, 250);
 constexpr BYTE searchOpacity = 224;
@@ -36,6 +40,28 @@ COLORREF SearchInput(bool dark) { return dark ? darkInput : settingsTheme::panel
 COLORREF SearchText(bool dark) { return dark ? settingsTheme::trayMenuText : settingsTheme::text; }
 COLORREF SearchMuted(bool dark) { return dark ? darkMuted : settingsTheme::muted; }
 COLORREF SearchBorder(bool dark) { return dark ? darkBorder : settingsTheme::panelBorder; }
+
+bool IsHistoryCombo(int id) { return id == historyType || id == historyPeriod; }
+
+std::wstring ComboLabel(HWND combo, WPARAM index) {
+    const auto length = SendMessageW(combo, CB_GETLBTEXTLEN, index, 0);
+    if (length <= 0) return {};
+    std::wstring label(static_cast<std::size_t>(length) + 1, L'\0');
+    const auto copied = SendMessageW(combo, CB_GETLBTEXT, index, reinterpret_cast<LPARAM>(label.data()));
+    label.resize(copied == CB_ERR ? 0 : static_cast<std::size_t>(copied));
+    return label;
+}
+
+void PaintChevron(glass::Canvas& canvas, float x, float y, bool horizontal, float direction, D2D1_COLOR_F color) {
+    const float tip = 2.5f * direction;
+    if (horizontal) {
+        canvas.Line(x - tip, y - 4, x + tip, y, color, 1.4f);
+        canvas.Line(x + tip, y, x - tip, y + 4, color, 1.4f);
+    } else {
+        canvas.Line(x - 4, y - tip, x, y + tip, color, 1.4f);
+        canvas.Line(x, y + tip, x + 4, y - tip, color, 1.4f);
+    }
+}
 
 class EdgeBitmap {
 public:
@@ -154,6 +180,27 @@ bool CopyClipboardText(HWND owner, const std::wstring& text) {
     GlobalFree(memory);
     return false;
 }
+
+IconImage ClipboardThumbnail(const ClipboardImage& image) {
+    constexpr UINT maxEdge = 72;
+    const UINT edge = std::max(maxEdge, std::max(image.width, image.height));
+    IconImage thumb;
+    thumb.width = std::max(1u, image.width * maxEdge / edge);
+    thumb.height = std::max(1u, image.height * maxEdge / edge);
+    thumb.pixels.resize(std::size_t{thumb.width} * thumb.height * 4);
+    for (UINT row = 0; row < thumb.height; ++row) {
+        for (UINT column = 0; column < thumb.width; ++column) {
+            const auto source = (std::size_t{row} * image.height / thumb.height * image.width +
+                std::size_t{column} * image.width / thumb.width) * 4;
+            const auto dest = (std::size_t{row} * thumb.width + column) * 4;
+            const BYTE alpha = image.pixels[source + 3];
+            for (std::size_t channel = 0; channel < 3; ++channel)
+                thumb.pixels[dest + channel] = static_cast<BYTE>((image.pixels[source + channel] * alpha + 127) / 255);
+            thumb.pixels[dest + 3] = alpha;
+        }
+    }
+    return thumb;
+}
 }
 
 const QuickSearchStrings& SearchTexts(Language language) {
@@ -163,17 +210,18 @@ const QuickSearchStrings& SearchTexts(Language language) {
         L"Change shortcut...", L"Press a shortcut... Esc cancels", L"Use a function key (except F12) or a key with Ctrl, Alt, Shift or Win.",
         L"Shortcut unavailable or already in use. Choose another shortcut.", L"Refresh apps", L"Try search",
         L"Add app folder...", L"Clear folder", L"Choose a portable application folder",
-        L"Files use Everything. Clipboard history stays in memory for this session.",
+        L"File search uses Everything.",
         L"Search applications...", L"Preparing application catalog...", L"No matching applications.",
         L"Could not refresh apps. Try Refresh apps in Settings.",
         L"Quick Search is off.", L"applications",
         L"Search files...", L"No matching files.", L"File search unavailable. Check that Everything is running.",
         L"Searching files...", L"Everything is indexing...", L"File search timed out.",
         {L"Apps", L"Files", L"Clipboard"},
-        L"Enable clipboard history", L"Search clipboard history...", L"Turn on clipboard history in Quick Search settings.",
-        L"Clipboard history is unavailable.", L"Copy some text to start your history.", L"No matching clipboard entries.",
-        L"Double-click or press Enter to copy. Right-click for more actions.", L"Could not copy text. Try again.",
-        L"Cut", L"Copy", L"Delete",
+        L"Enable clipboard history", L"Search clipboard history...", L"Turn on clipboard history in Clipboard settings.",
+        L"Clipboard history is unavailable.", L"Copy text or an image to start your history.", L"No matching clipboard entries.",
+        L"Double-click or press Enter to copy. Right-click for more actions.", L"Could not copy the entry. Try again.",
+        L"Cut", L"Copy", L"Delete", L"Clipboard", L"Open history",
+        L"Copied text and images are saved to the chosen folder. Turning off history pauses recording.", L"Image",
         L"App layout", L"App list", L"App grid",
         L"Window width", L"Background", {L"Follow system", L"Light", L"Dark"}
     };
@@ -183,17 +231,18 @@ const QuickSearchStrings& SearchTexts(Language language) {
         L"修改快捷键...", L"请按下快捷键，Esc 取消", L"请使用功能键（F12 除外），或带 Ctrl、Alt、Shift、Win 的组合键。",
         L"快捷键不可用或已被占用，请更换。", L"刷新应用", L"试用搜索",
         L"添加应用目录...", L"清除目录", L"选择便携应用所在目录",
-        L"文件由 Everything 搜索。剪贴板历史仅在当前会话保留。",
+        L"文件由 Everything 搜索。",
         L"搜索应用...", L"正在准备应用目录...", L"没有匹配的应用。",
         L"应用目录刷新失败，请在设置中重新刷新。",
         L"快捷搜索已关闭。", L"个应用",
         L"搜索文件...", L"没有匹配的文件。", L"文件搜索不可用，请检查 Everything 是否正在运行。",
         L"正在搜索文件...", L"Everything 正在建立索引...", L"文件搜索超时。",
         {L"应用", L"文件", L"剪贴板"},
-        L"启用剪贴板历史", L"搜索剪贴板历史...", L"请在快捷搜索设置中启用剪贴板历史。",
-        L"剪贴板历史暂不可用。", L"复制一段文本，即可开始记录。", L"没有匹配的剪贴板记录。",
+        L"启用剪贴板历史", L"搜索剪贴板历史...", L"请在剪贴板设置中启用剪贴板历史。",
+        L"剪贴板历史暂不可用。", L"复制文本或图片，即可开始记录。", L"没有匹配的剪贴板记录。",
         L"双击或按 Enter 复制，右键显示更多操作。", L"复制失败，请重试。",
-        L"剪切", L"复制", L"删除",
+        L"剪切", L"复制", L"删除", L"剪贴板", L"打开历史",
+        L"复制的文本和图片会长期保存在所选目录。关闭剪贴板历史只会暂停记录。", L"图片",
         L"应用布局", L"应用列表", L"应用网格",
         L"搜索框宽度", L"背景主题", {L"跟随系统", L"浅色", L"深色"}
     };
@@ -212,6 +261,7 @@ bool QuickSearch::Configure(bool enabled, UINT modifiers, UINT key, const std::f
     if (!ValidSearchHotkey(modifiers, key)) return false;
     const bool wasRegistered = registered_;
     if (enabled && (!registered_ || modifiers != modifiers_ || key != key_)) {
+        if (clipboardRegistered_ && modifiers == clipboardModifiers_ && key == clipboardKey_) return false;
         const int candidate = hotkeyId_ == 0x5744 ? 0x5745 : 0x5744;
         if (!RegisterHotKey(owner_, candidate, modifiers | MOD_NOREPEAT, key)) return false;
         if (registered_) UnregisterHotKey(owner_, hotkeyId_);
@@ -220,7 +270,7 @@ bool QuickSearch::Configure(bool enabled, UINT modifiers, UINT key, const std::f
     } else if (!enabled) {
         if (registered_) UnregisterHotKey(owner_, hotkeyId_);
         registered_ = false;
-        Hide();
+        if (!clipboardOnly_) Hide();
         catalog_.Stop();
         index_.reset();
     }
@@ -245,37 +295,90 @@ void QuickSearch::UpdateSources(const std::vector<LaunchEntry>& extra) {
     if (registered_ && extra_ != extra) { extra_ = extra; RestartCatalog(); }
 }
 void QuickSearch::SetLanguage(Language language) {
+    if (language_ == language) return;
     language_ = language;
     if (window_) {
-        SetWindowTextW(window_, SearchTexts(language_).title);
+        const auto& text = SearchTexts(language_);
+        SetWindowTextW(window_, clipboardOnly_ ? text.clipboardTitle : text.title);
         UpdateHeader();
-        UpdateStatus();
+        if (category_ == Category::Clipboard) UpdateResults(true);
+        else UpdateStatus();
         InvalidateRect(window_, nullptr, FALSE);
         InvalidateRect(list_, nullptr, FALSE);
     }
 }
-bool QuickSearch::SetClipboardHistory(bool enabled) {
-    const bool changed = clipboardRequested_ != enabled;
+const ClipboardStrings& ClipboardTexts(Language language) {
+    static constexpr ClipboardStrings english{
+        L"History folder", L"Choose folder…", L"Choose where to save clipboard history", L"No folder selected",
+        L"Cannot open or write to the clipboard history folder.", L"Searching clipboard history…", L"Could not save a clipboard history change.",
+        {L"All types", L"Text", L"Images"}, {L"All dates", L"Today", L"Last 7 days", L"Custom dates"},
+        L"Reset", L"Previous", L"Next", L"From", L"Through", L"The start date must be on or before the end date.", L"View full text"};
+    static constexpr ClipboardStrings chinese{
+        L"历史目录", L"选择目录…", L"选择剪贴板历史保存目录", L"尚未选择目录",
+        L"无法打开或写入剪贴板历史目录。", L"正在搜索剪贴板历史…", L"无法保存剪贴板历史变更。",
+        {L"全部类型", L"文本", L"图片"}, {L"全部时间", L"今天", L"最近 7 天", L"自定义日期"},
+        L"重置", L"上一页", L"下一页", L"起始", L"截止", L"起始日期须早于或等于截止日期。", L"查看全文"};
+    return language == Language::Chinese ? chinese : english;
+}
+
+const wchar_t* QuickSearch::ClipboardProblem() const {
+    const auto& labels = ClipboardTexts(language_);
+    if (clipboardState_ == ClipboardLogWorker::State::Unavailable) return labels.directoryError;
+    if (clipboardState_ == ClipboardLogWorker::State::WriteFailed || clipboardQueueFull_) return labels.writeFailed;
+    return nullptr;
+}
+
+void QuickSearch::SetClipboardHistory(bool enabled, const std::filesystem::path& directory) {
+    enabled = enabled && !directory.empty();
+    const bool changed = clipboardRequested_ != enabled || (enabled && directory != clipboardDirectory_);
     const bool wasListening = clipboardListening_;
     clipboardRequested_ = enabled;
-    if (enabled && registered_) {
+    if (enabled) {
+        if (changed || !clipboardHistory_) {
+            clipboardHistory_.reset();
+            clipboardDirectory_ = directory;
+            clipboardState_ = ClipboardLogWorker::State::Loading;
+            clipboardQueueFull_ = false;
+            clipboardSequence_ = GetClipboardSequenceNumber();
+            clipboardHistory_ = std::make_unique<ClipboardLogWorker>(owner_, directory);
+        }
         if (!clipboardListening_) clipboardListening_ = AddClipboardFormatListener(owner_) != FALSE;
-    } else if (clipboardListening_) {
-        RemoveClipboardFormatListener(owner_);
+    } else {
+        if (clipboardRegistered_) UnregisterHotKey(owner_, clipboardHotkeyId_);
+        clipboardRegistered_ = false;
+        if (clipboardListening_) RemoveClipboardFormatListener(owner_);
         KillTimer(owner_, clipboardRetryTimer);
         clipboardAttempts_ = 0;
         clipboardListening_ = false;
-        clipboardHistory_.Clear();
+        clipboardHistory_.reset();
+        clipboardQueueFull_ = false;
+        clipboardState_ = ClipboardLogWorker::State::Loading;
+        if (clipboardOnly_) Hide();
     }
     if (window_ && (changed || wasListening != clipboardListening_)) {
         InvalidateRect(categories_.back(), nullptr, FALSE);
         if (category_ == Category::Clipboard) UpdateResults();
     }
-    return !enabled || !registered_ || clipboardListening_;
+}
+
+bool QuickSearch::ConfigureClipboardHotkey(UINT modifiers, UINT key) {
+    if (!ValidSearchHotkey(modifiers, key)) return false;
+    if (!clipboardRequested_ || (clipboardRegistered_ && modifiers == clipboardModifiers_ && key == clipboardKey_)) return true;
+    if (registered_ && modifiers == modifiers_ && key == key_) return false;
+    const int candidate = clipboardHotkeyId_ == 0x5747 ? 0x5748 : 0x5747;
+    if (!RegisterHotKey(owner_, candidate, modifiers | MOD_NOREPEAT, key)) return false;
+    if (clipboardRegistered_) UnregisterHotKey(owner_, clipboardHotkeyId_);
+    clipboardHotkeyId_ = candidate;
+    clipboardModifiers_ = modifiers;
+    clipboardKey_ = key;
+    clipboardRegistered_ = true;
+    return true;
 }
 
 void QuickSearch::CaptureClipboard() {
-    bool changed = false;
+    if (!clipboardHistory_ || clipboardState_ == ClipboardLogWorker::State::Unavailable) return;
+    std::wstring captured;
+    ClipboardImage capturedImage;
     {
         const OpenClipboardScope clipboard(owner_);
         if (!clipboard.open) {
@@ -283,30 +386,57 @@ void QuickSearch::CaptureClipboard() {
             return;
         }
         clipboardAttempts_ = 0;
+        const DWORD sequence = GetClipboardSequenceNumber();
+        if (sequence && sequence == clipboardSequence_) return;
+        clipboardSequence_ = sequence;
         if (GetClipboardOwner() == owner_ || IsClipboardFormatAvailable(CF_HDROP) || !ClipboardAllowsHistory()) return;
-        const HANDLE data = GetClipboardData(CF_UNICODETEXT);
-        if (!data) return;
-        const auto length = std::min(GlobalSize(data) / sizeof(wchar_t), clipboardTextLimit + 1);
-        const auto unlock = [data](const wchar_t*) { GlobalUnlock(data); };
-        const std::unique_ptr<const wchar_t, decltype(unlock)> text(static_cast<const wchar_t*>(GlobalLock(data)), unlock);
-        if (!text) return;
-        const auto* end = std::find(text.get(), text.get() + length, L'\0');
-        if (end != text.get() + length) changed = clipboardHistory_.Remember(std::wstring(text.get(), end));
+        if (auto image = ReadClipboardImage()) {
+            capturedImage = std::move(*image);
+        } else if (const HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+            const auto length = std::min(GlobalSize(data) / sizeof(wchar_t), clipboardTextLimit + 1);
+            const auto unlock = [data](const wchar_t*) { GlobalUnlock(data); };
+            const std::unique_ptr<const wchar_t, decltype(unlock)> text(static_cast<const wchar_t*>(GlobalLock(data)), unlock);
+            if (!text) return;
+            const auto* end = std::find(text.get(), text.get() + length, L'\0');
+            if (end != text.get() + length) captured.assign(text.get(), end);
+        }
     }
-    if (changed && window_ && category_ == Category::Clipboard) UpdateResults(true);
+    if (capturedImage.width || captured.find_first_not_of(L" \t\r\n\f\v\u3000") != captured.npos) {
+        clipboardQueueFull_ = !clipboardHistory_->Record(std::move(captured), std::move(capturedImage));
+        if (clipboardQueueFull_ && clipboardOnly_) UpdateStatus();
+    }
 }
 
-void QuickSearch::ApplyClipboardAction(ClipboardAction action, std::wstring text, bool close) {
-    if (action != ClipboardAction::Delete && !CopyClipboardText(owner_, text)) {
-        error_ = SearchTexts(language_).clipboardCopyFailed;
-        UpdateStatus();
+void QuickSearch::ApplyClipboardAction(ClipboardAction action, std::shared_ptr<const ClipboardRecord> entry, bool close) {
+    if (!entry || !clipboardHistory_) return;
+    if (action == ClipboardAction::View) {
+        if (!entry->IsImage()) SetClipboardPreview(entry->text.c_str());
         return;
     }
-    if (action == ClipboardAction::Copy) clipboardHistory_.Remember(std::move(text));
-    else clipboardHistory_.Remove(text);
+    if (action != ClipboardAction::Delete) {
+        bool copied = false;
+        if (entry->IsImage()) {
+            const auto image = ClipboardLog::ReadImage(clipboardDirectory_, *entry);
+            if (image) {
+                const OpenClipboardScope clipboard(owner_);
+                copied = clipboard.open && WriteClipboardImage(*image);
+            }
+        } else {
+            copied = CopyClipboardText(owner_, entry->text);
+        }
+        if (!copied) {
+            error_ = SearchTexts(language_).clipboardCopyFailed;
+            UpdateStatus();
+            return;
+        }
+    }
+    if (action != ClipboardAction::Copy) {
+        clipboardHistory_->Remove(entry->id);
+        SetClipboardPreview(nullptr);
+    }
 
     if (close) Hide();
-    else UpdateResults(true);
+    else { error_.clear(); UpdateStatus(); }
 }
 
 void QuickSearch::ShowClipboardMenu(POINT point) {
@@ -322,7 +452,7 @@ void QuickSearch::ShowClipboardMenu(POINT point) {
     }
     if (!ClientToScreen(list_, &point)) return;
 
-    const auto text = results_[index].clipboardText;
+    const auto entry = results_[index].clipboard;
     const auto& labels = SearchTexts(language_);
     const HWND window = window_;
     const HMENU menu = CreatePopupMenu();
@@ -331,16 +461,17 @@ void QuickSearch::ShowClipboardMenu(POINT point) {
     if (AppendMenuW(menu, MF_STRING, static_cast<UINT>(ClipboardAction::Cut), labels.clipboardCut) &&
         AppendMenuW(menu, MF_STRING, static_cast<UINT>(ClipboardAction::Copy), labels.clipboardCopy) &&
         AppendMenuW(menu, MF_STRING, static_cast<UINT>(ClipboardAction::Delete), labels.clipboardDelete)) {
+        if (!entry->IsImage()) AppendMenuW(menu, MF_STRING, static_cast<UINT>(ClipboardAction::View), ClipboardTexts(language_).viewText);
         command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
     }
     DestroyMenu(menu);
     if (command && window_ == window && category_ == Category::Clipboard && clipboardListening_)
-        ApplyClipboardAction(static_cast<ClipboardAction>(command), text);
+        ApplyClipboardAction(static_cast<ClipboardAction>(command), entry);
 }
 
 void QuickSearch::SetHorizontalLayout(bool horizontal) {
     if (horizontal_ == horizontal) return;
-    if (window_) Hide();
+    if (window_ && category_ == Category::Applications) Hide();
     horizontal_ = horizontal;
 }
 void QuickSearch::SetPresentation(int width, SearchTheme theme) {
@@ -363,6 +494,7 @@ void QuickSearch::SetPresentation(int width, SearchTheme theme) {
     if (themeChanged) RefreshColors();
 }
 bool QuickSearch::HandleMessage(UINT message, WPARAM wparam) {
+    if (message == clipboardLogMessage) { ApplyClipboardPage(); return true; }
     if (message == WM_CLIPBOARDUPDATE || (message == WM_TIMER && wparam == clipboardRetryTimer)) {
         KillTimer(owner_, clipboardRetryTimer);
         if (message == WM_CLIPBOARDUPDATE) clipboardAttempts_ = clipboardAttemptLimit;
@@ -370,6 +502,7 @@ bool QuickSearch::HandleMessage(UINT message, WPARAM wparam) {
         return true;
     }
     if (message == WM_HOTKEY && registered_ && static_cast<int>(wparam) == hotkeyId_) { Toggle(); return true; }
+    if (message == WM_HOTKEY && clipboardRegistered_ && static_cast<int>(wparam) == clipboardHotkeyId_) { ToggleClipboard(); return true; }
     if (message == quickSearchFilesMessage) {
         ApplyFileResults();
         return true;
@@ -391,17 +524,30 @@ int QuickSearch::WindowWidth(const RECT& workArea) const {
 int QuickSearch::CategoryLeft(int width, int index) const {
     return width - Pixel(listInset + (categorySize + categoryGap) * (static_cast<int>(categories_.size()) - index) - categoryGap);
 }
+int QuickSearch::InputRight(int width) const {
+    return clipboardOnly_ ? width - Pixel(listInset) : CategoryLeft(width, 0) - Pixel(categoryGap);
+}
 int QuickSearch::ResultHeight() const { return Pixel(Grid() ? tileHeight : rowHeight); }
 int QuickSearch::StatusHeight() const { return GetWindowTextLengthW(status_) ? Pixel(statusGap) + Pixel(statusLineHeight) : 0; }
-int QuickSearch::ResultTop() const { return Pixel(listTop + (results_.empty() ? 0 : detailHeight)); }
 int QuickSearch::GridColumns(int listWidth) const {
     const int scrollbar = GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(window_));
     return std::clamp((listWidth - scrollbar) / Pixel(tileWidth), 1, 8);
 }
 int QuickSearch::CellBoundary(int width, int column) const { return width * column / columns_; }
 void QuickSearch::Toggle() {
-    if (!registered_) return;
-    if (window_) { Hide(); return; }
+    if (registered_) TogglePanel(false);
+}
+void QuickSearch::ToggleClipboard() {
+    if (clipboardRequested_) TogglePanel(true);
+}
+void QuickSearch::TogglePanel(bool clipboardOnly) {
+    if (window_) {
+        const bool samePanel = clipboardOnly_ == clipboardOnly;
+        Hide();
+        if (samePanel) return;
+    }
+    clipboardOnly_ = clipboardOnly;
+    category_ = clipboardOnly ? Category::Clipboard : Category::Applications;
     try {
         WNDCLASSEXW type{};
         type.cbSize = sizeof(type); type.hInstance = GetModuleHandleW(nullptr);
@@ -413,7 +559,9 @@ void QuickSearch::Toggle() {
         MONITORINFO info{sizeof(info), {}, {}, 0};
         if (!GetMonitorInfoW(monitor, &info)) throw std::runtime_error("Cannot locate search display");
         opening_ = true;
-        window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, searchClass, SearchTexts(language_).title,
+        const auto& labels = SearchTexts(language_);
+        window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, searchClass,
+            clipboardOnly ? labels.clipboardTitle : labels.title,
             WS_POPUP | WS_CLIPCHILDREN, info.rcWork.left, info.rcWork.top, 640, 480,
             owner_, nullptr, type.hInstance, this);
         if (!window_) throw std::runtime_error("Cannot create search window");
@@ -428,14 +576,18 @@ void QuickSearch::Toggle() {
         SetForegroundWindow(window_);
         SetFocus(edit_);
         opening_ = false;
-        if (std::chrono::steady_clock::now() - lastRefresh_ > std::chrono::seconds(60)) Refresh(extra_);
+        if (!clipboardOnly && std::chrono::steady_clock::now() - lastRefresh_ > std::chrono::seconds(60)) Refresh(extra_);
     } catch (...) {
         opening_ = false;
         Hide();
-        MessageBoxW(owner_, SearchTexts(language_).scanFailed, L"Nuvio", MB_OK | MB_ICONWARNING);
+        const auto& labels = SearchTexts(language_);
+        MessageBoxW(owner_, clipboardOnly ? labels.clipboardUnavailable : labels.scanFailed, L"Nuvio", MB_OK | MB_ICONWARNING);
     }
 }
-void QuickSearch::Hide() { if (window_) DestroyWindow(window_); }
+void QuickSearch::Hide() {
+    if (clipboardOnly_ && clipboardHistory_) clipboardHistory_->Search(std::nullopt);
+    if (window_) DestroyWindow(window_);
+}
 
 void QuickSearch::CreateControls() {
     glass_ = std::make_unique<glass::Session>();
@@ -450,13 +602,11 @@ void QuickSearch::CreateControls() {
     edit_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
         0, 0, 0, 0, window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(searchEdit)), GetModuleHandleW(nullptr), nullptr);
     list_ = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL |
-        LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
+        LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
         0, 0, 0, 0, window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(searchList)), GetModuleHandleW(nullptr), nullptr);
     status_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
         0, 0, 0, 0, window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(searchStatus)), GetModuleHandleW(nullptr), nullptr);
-    detail_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_TABSTOP | WS_BORDER | ES_READONLY | ES_AUTOHSCROLL,
-        0, 0, 0, 0, window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(searchDetail)), GetModuleHandleW(nullptr), nullptr);
-    if (!edit_ || !list_ || !status_ || !detail_ || !inputFont_ || !bodyFont_ || !background_ || !inputBackground_)
+    if (!edit_ || !list_ || !status_ || !inputFont_ || !bodyFont_ || !background_ || !inputBackground_)
         throw std::runtime_error("Cannot create search controls");
     SetWindowLongPtrW(edit_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     originalEditProc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(edit_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(EditProc)));
@@ -464,7 +614,7 @@ void QuickSearch::CreateControls() {
     SendMessageW(edit_, EM_SETLIMITTEXT, 256, 0);
     for (std::size_t index = 0; index < categories_.size(); ++index) {
         auto& button = categories_[index];
-        button = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        button = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | (clipboardOnly_ ? 0 : WS_VISIBLE) | WS_TABSTOP | BS_OWNERDRAW,
             0, 0, 0, 0, window_, reinterpret_cast<HMENU>(firstCategory + index), GetModuleHandleW(nullptr), nullptr);
         if (!button) throw std::runtime_error("Cannot create search category controls");
         glass::StyleControl(button);
@@ -483,9 +633,9 @@ void QuickSearch::CreateControls() {
     UpdateHeader();
     SendMessageW(list_, WM_SETFONT, reinterpret_cast<WPARAM>(bodyFont_), FALSE);
     SendMessageW(status_, WM_SETFONT, reinterpret_cast<WPARAM>(bodyFont_), FALSE);
-    SendMessageW(detail_, WM_SETFONT, reinterpret_cast<WPARAM>(bodyFont_), FALSE);
     SendMessageW(list_, LB_SETITEMHEIGHT, 0, ResultHeight());
-    icons_ = std::make_unique<ListIconCache>(window_, iconReady);
+    if (clipboardOnly_) CreateClipboardControls();
+    else icons_ = std::make_unique<ListIconCache>(window_, iconReady);
 }
 
 void QuickSearch::UpdateHeader() {
@@ -504,9 +654,198 @@ void QuickSearch::UpdateHeader() {
         SendMessageW(tooltip_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&tool));
         InvalidateRect(button, nullptr, FALSE);
     }
+    if (clipboardType_) UpdateClipboardLabels();
+}
+
+void QuickSearch::CreateClipboardControls() {
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_DATE_CLASSES};
+    if (!InitCommonControlsEx(&controls)) throw std::runtime_error("Cannot initialize history date controls");
+    const auto create = [&](const wchar_t* type, int id, DWORD style) {
+        const auto control = CreateWindowExW(0, type, L"", WS_CHILD | style, 0, 0, 0, 0,
+            window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
+        if (!control) throw std::runtime_error("Cannot create history filter controls");
+        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(bodyFont_), FALSE);
+        return control;
+    };
+    constexpr DWORD filterStyle = WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
+    clipboardType_ = create(WC_COMBOBOXW, historyType, filterStyle);
+    clipboardPeriod_ = create(WC_COMBOBOXW, historyPeriod, filterStyle);
+    clipboardReset_ = create(WC_BUTTONW, historyReset, WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW);
+    clipboardFrom_ = create(DATETIMEPICK_CLASSW, historyFrom, WS_TABSTOP | DTS_SHORTDATEFORMAT | DTS_SHOWNONE);
+    clipboardUntil_ = create(DATETIMEPICK_CLASSW, historyUntil, WS_TABSTOP | DTS_SHORTDATEFORMAT | DTS_SHOWNONE);
+    clipboardFromLabel_ = create(WC_STATICW, 0, SS_LEFT | SS_CENTERIMAGE);
+    clipboardUntilLabel_ = create(WC_STATICW, 0, SS_LEFT | SS_CENTERIMAGE);
+    clipboardPrevious_ = create(WC_BUTTONW, historyPrevious, WS_TABSTOP | BS_OWNERDRAW);
+    clipboardNext_ = create(WC_BUTTONW, historyNext, WS_TABSTOP | BS_OWNERDRAW);
+    clipboardPageLabel_ = create(WC_STATICW, historyPage, SS_CENTER | SS_CENTERIMAGE);
+    clipboardPreview_ = create(WC_EDITW, historyPreview, WS_TABSTOP | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
+    for (const HWND combo : {clipboardType_, clipboardPeriod_}) glass::StyleControl(combo, glass::ControlKind::Combo);
+    for (const HWND button : {clipboardReset_, clipboardPrevious_, clipboardNext_}) glass::StyleControl(button);
+    ThemeClipboardControls();
+    SendMessageW(clipboardFrom_, DTM_SETSYSTEMTIME, GDT_NONE, 0);
+    SendMessageW(clipboardUntil_, DTM_SETSYSTEMTIME, GDT_NONE, 0);
+    UpdateClipboardLabels();
+}
+
+void QuickSearch::UpdateClipboardLabels() {
+    const auto& text = ClipboardTexts(language_);
+    const auto fill = [](HWND combo, const auto& labels) {
+        const auto previous = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+        SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+        for (const auto label : labels) SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+        SendMessageW(combo, CB_SETCURSEL, previous < 0 ? 0 : previous, 0);
+        InvalidateRect(combo, nullptr, FALSE);
+    };
+    fill(clipboardType_, text.kinds);
+    fill(clipboardPeriod_, text.periods);
+    SetWindowTextW(clipboardReset_, text.reset);
+    SetWindowTextW(clipboardFromLabel_, text.from);
+    SetWindowTextW(clipboardUntilLabel_, text.through);
+    SetWindowTextW(clipboardPrevious_, text.previous);
+    SetWindowTextW(clipboardNext_, text.next);
+}
+
+int QuickSearch::ClipboardPeriod() const { return static_cast<int>(SendMessageW(clipboardPeriod_, CB_GETCURSEL, 0, 0)); }
+
+int QuickSearch::ResultsTop() const {
+    return Pixel(listTop + (clipboardOnly_ ? historyBarHeight * (ClipboardPeriod() == 3 ? 2 : 1) : 0));
+}
+
+int QuickSearch::ClipboardFooterHeight() const {
+    return Pixel((clipboardCount_ ? historyBarHeight : 0) + (clipboardPreviewVisible_ ? historyPreviewHeight : 0));
+}
+
+void QuickSearch::LayoutClipboardControls(int width, int bottom) {
+    const auto place = [](HWND control, int x, int y, int controlWidth, int height, bool visible) {
+        SetWindowPos(control, nullptr, x, y, controlWidth, height,
+            SWP_NOZORDER | SWP_NOACTIVATE | (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    };
+    const int left = Pixel(listInset), gap = Pixel(8), button = Pixel(86);
+    const int content = std::max(1, width - 2 * left), filters = std::max(2, content - button - 2 * gap), half = filters / 2;
+    const int firstRow = Pixel(listTop), secondRow = firstRow + Pixel(historyBarHeight);
+    const int controlHeight = Pixel(historyControlHeight);
+    const auto placeFilter = [&](HWND combo, int x, int filterWidth) {
+        const int optionHeight = Pixel(historyOptionHeight);
+        if (SendMessageW(combo, CB_GETITEMHEIGHT, 0, 0) != optionHeight)
+            SendMessageW(combo, CB_SETITEMHEIGHT, 0, optionHeight);
+        const int height = static_cast<int>(SendMessageW(combo, CB_GETITEMHEIGHT, static_cast<WPARAM>(-1), 0));
+        RECT bounds{};
+        GetClientRect(combo, &bounds);
+        const int inset = std::max(0, static_cast<int>(bounds.bottom) - height);
+        const int fieldHeight = std::max(1, controlHeight - inset);
+        if (height != fieldHeight) SendMessageW(combo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), fieldHeight);
+        const int optionCount = static_cast<int>(SendMessageW(combo, CB_GETCOUNT, 0, 0));
+        place(combo, x, firstRow, filterWidth, controlHeight + std::max(1, optionCount) * optionHeight + Pixel(4), true);
+    };
+    placeFilter(clipboardType_, left, half);
+    placeFilter(clipboardPeriod_, left + half + gap, filters - half);
+    place(clipboardReset_, width - left - button, firstRow, button, controlHeight, true);
+    const bool custom = ClipboardPeriod() == 3;
+    const int label = Pixel(52), column = (content - gap) / 2;
+    place(clipboardFromLabel_, left, secondRow, label, controlHeight, custom);
+    place(clipboardFrom_, left + label, secondRow, column - label, controlHeight, custom);
+    place(clipboardUntilLabel_, left + column + gap, secondRow, label, controlHeight, custom);
+    place(clipboardUntil_, left + column + gap + label, secondRow, column - label, controlHeight, custom);
+    const int pagerTop = bottom - (clipboardCount_ ? Pixel(historyBarHeight) : 0);
+    place(clipboardPreview_, left, pagerTop - Pixel(historyPreviewHeight) + gap, content, Pixel(historyPreviewHeight) - gap, clipboardPreviewVisible_);
+    place(clipboardPrevious_, left, pagerTop + gap, button, controlHeight, clipboardCount_ != 0);
+    place(clipboardPageLabel_, left + button + gap, pagerTop + gap, content - 2 * (button + gap), controlHeight, clipboardCount_ != 0);
+    place(clipboardNext_, width - left - button, pagerTop + gap, button, controlHeight, clipboardCount_ != 0);
+}
+
+void QuickSearch::SetClipboardPreview(const wchar_t* text) {
+    if (!clipboardPreview_) return;
+    clipboardPreviewVisible_ = text != nullptr;
+    SetWindowTextW(clipboardPreview_, text ? text : L"");
+    UpdateStatus();
+}
+
+void QuickSearch::RequestClipboardPage(bool reset) {
+    if (!clipboardOnly_ || !clipboardHistory_) return;
+    if (reset) clipboardPage_ = 0;
+    error_.clear();
+    clipboardInvalidDates_ = false;
+    clipboardPending_ = clipboardState_ != ClipboardLogWorker::State::Unavailable;
+    ClipboardFilter filter;
+    wchar_t query[257]{};
+    GetWindowTextW(edit_, query, static_cast<int>(std::size(query)));
+    filter.query = query;
+    hasQuery_ = filter.query.find_first_not_of(L" \t\r\n\f\v\u3000") != filter.query.npos;
+    filter.kind = static_cast<ClipboardKind>(std::max<LRESULT>(0, SendMessageW(clipboardType_, CB_GETCURSEL, 0, 0)));
+    filter.page = clipboardPage_;
+    const int period = ClipboardPeriod();
+    SYSTEMTIME date{};
+    if (period == 1 || period == 2) {
+        GetLocalTime(&date);
+        filter.from = ClipboardDayStart(date, period == 2 ? -6 : 0);
+        filter.until = ClipboardDayStart(date, 1);
+    } else if (period == 3) {
+        if (SendMessageW(clipboardFrom_, DTM_GETSYSTEMTIME, 0, reinterpret_cast<LPARAM>(&date)) == GDT_VALID)
+            filter.from = ClipboardDayStart(date);
+        if (SendMessageW(clipboardUntil_, DTM_GETSYSTEMTIME, 0, reinterpret_cast<LPARAM>(&date)) == GDT_VALID)
+            filter.until = ClipboardDayStart(date, 1);
+        clipboardInvalidDates_ = filter.until && filter.from >= filter.until;
+    }
+    clipboardRevision_ = clipboardHistory_->Search(clipboardInvalidDates_ ? std::nullopt : std::optional(std::move(filter)));
+    RemovePropW(window_, L"Nuvio.ClipboardResults");
+    results_.clear();
+    SetWindowTextW(clipboardPageLabel_, L"");
+    clipboardCount_ = 0;
+    clipboardPreviewVisible_ = false;
+    SetWindowTextW(clipboardPreview_, L"");
+    PopulateList();
+    UpdateStatus();
+    InvalidateRect(window_, nullptr, FALSE);
+}
+
+void QuickSearch::ApplyClipboardPage() {
+    if (!clipboardHistory_) return;
+    auto snapshot = clipboardHistory_->Read();
+    clipboardState_ = snapshot.state;
+    if (!window_ || !clipboardOnly_) return;
+    if (snapshot.revision != clipboardRevision_) {
+        if (clipboardState_ == ClipboardLogWorker::State::Unavailable) UpdateStatus();
+        return;
+    }
+    clipboardPending_ = false;
+    const auto selected = SelectedResult();
+    const auto previous = selected < results_.size() ? results_[selected].clipboard : nullptr;
+    results_.clear();
+    clipboardCount_ = snapshot.page.count;
+    clipboardPage_ = snapshot.page.page;
+    const auto pages = clipboardCount_ ? (clipboardCount_ - 1) / clipboardPageSize + 1 : 0;
+    const auto label = std::to_wstring(clipboardCount_) + L"  ·  " + std::to_wstring(clipboardPage_ + 1) + L" / " + std::to_wstring(pages);
+    SetWindowTextW(clipboardPageLabel_, label.c_str());
+    EnableWindow(clipboardPrevious_, clipboardPage_ > 0);
+    EnableWindow(clipboardNext_, clipboardPage_ + 1 < pages);
+    auto selection = std::size_t{0};
+    for (auto& row : snapshot.page.rows) {
+        LaunchEntry preview;
+        preview.label = row.record->IsImage() ? SearchTexts(language_).clipboardImageLabel : ClipboardPreview(row.preview, 160);
+        const auto local = ClipboardLocalTime(row.record->time);
+        wchar_t date[96]{}, time[48]{};
+        GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &local, nullptr, date, static_cast<int>(std::size(date)), nullptr);
+        GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &local, nullptr, time, static_cast<int>(std::size(time)));
+        preview.target = std::wstring(date) + L"  " + time;
+        if (row.record == previous) selection = results_.size();
+        std::optional<IconImage> thumbnail;
+        if (row.thumbnail) thumbnail = ClipboardThumbnail(*row.thumbnail);
+        results_.push_back({std::move(preview), std::move(row.record), std::move(thumbnail)});
+    }
+    PopulateList();
+    SelectResult(selection);
+    UpdateStatus();
+    InvalidateRect(window_, nullptr, FALSE);
+    InvalidateRect(list_, nullptr, FALSE);
+    SetPropW(window_, L"Nuvio.ClipboardResults", reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(clipboardCount_ + 1)));
 }
 
 void QuickSearch::SelectCategory(Category category) {
+    if (clipboardOnly_) return;
+    if (category == Category::Clipboard && clipboardRequested_) {
+        ToggleClipboard();
+        return;
+    }
     if (category != category_) {
         category_ = category;
         wheelRemainder_ = 0;
@@ -518,6 +857,37 @@ void QuickSearch::SelectCategory(Category category) {
         InvalidateRect(window_, nullptr, FALSE);
     }
     SetFocus(edit_);
+}
+
+void QuickSearch::ThemeClipboardCalendar(HWND calendar) const {
+    if (!calendar) return;
+    SetWindowTheme(calendar, settingsTheme::highContrast ? nullptr : L"", nullptr);
+    const auto fill = SearchInput(dark_);
+    const auto text = SearchText(dark_);
+    const auto title = dark_ ? darkHighlight : settingsTheme::panelSelection;
+    const auto titleText = dark_ ? darkAccent : settingsTheme::panelSelectedText;
+    MonthCal_SetColor(calendar, MCSC_BACKGROUND, fill);
+    MonthCal_SetColor(calendar, MCSC_MONTHBK, fill);
+    MonthCal_SetColor(calendar, MCSC_TEXT, text);
+    MonthCal_SetColor(calendar, MCSC_TITLEBK, title);
+    MonthCal_SetColor(calendar, MCSC_TITLETEXT, titleText);
+    MonthCal_SetColor(calendar, MCSC_TRAILINGTEXT, SearchMuted(dark_));
+    InvalidateRect(calendar, nullptr, TRUE);
+}
+
+void QuickSearch::ThemeClipboardControls() const {
+    for (const HWND date : {clipboardFrom_, clipboardUntil_}) {
+        if (date) ThemeClipboardCalendar(DateTime_GetMonthCal(date));
+    }
+    const auto listTheme = dark_ ? L"DarkMode_DarkTheme" : nullptr;
+    for (const HWND combo : {clipboardType_, clipboardPeriod_}) {
+        if (!combo) continue;
+        COMBOBOXINFO info{sizeof(info)};
+        if (GetComboBoxInfo(combo, &info) && info.hwndList) {
+            SetWindowTheme(info.hwndList, listTheme, nullptr);
+            RedrawWindow(info.hwndList, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME);
+        }
+    }
 }
 
 void QuickSearch::RefreshColors() {
@@ -533,6 +903,7 @@ void QuickSearch::RefreshColors() {
     if (inputBackground_) DeleteObject(inputBackground_);
     background_ = CreateSolidBrush(SearchSurface(dark_));
     inputBackground_ = CreateSolidBrush(SearchInput(dark_));
+    if (clipboardType_) ThemeClipboardControls();
     if (edit_) UpdateShape();
     RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
@@ -540,7 +911,7 @@ void QuickSearch::RefreshColors() {
 bool QuickSearch::PaintSmoothEdges(const RECT& client) {
     const int diameter = Pixel(categorySize);
     const int inputLeft = Pixel(listInset);
-    const int inputRight = CategoryLeft(client.right, 0) - Pixel(categoryGap);
+    const int inputRight = InputRight(client.right);
     const int top = Pixel(inputTop);
     if (inputRight - inputLeft < diameter || client.bottom < top + diameter) return false;
 
@@ -554,7 +925,7 @@ bool QuickSearch::PaintSmoothEdges(const RECT& client) {
         const auto fill = glass::Color(SearchInput(dark_));
         canvas.Clear(settingsTheme::clear);
         canvas.Round(D2D1::RectF(static_cast<float>(inputLeft), topPx, static_cast<float>(inputRight), bottomPx), diameterPx / 2, fill);
-        for (int index = 0; index < static_cast<int>(categories_.size()); ++index) {
+        for (int index = 0; !clipboardOnly_ && index < static_cast<int>(categories_.size()); ++index) {
             const float left = static_cast<float>(CategoryLeft(client.right, index));
             canvas.Circle(left + diameterPx / 2, topPx + diameterPx / 2, diameterPx / 2, fill);
         }
@@ -596,7 +967,7 @@ void QuickSearch::UpdateShape() {
     const int diameter = Pixel(categorySize);
     const int top = Pixel(inputTop);
     const int bottom = top + diameter;
-    const int inputRight = CategoryLeft(client.right, 0) - Pixel(categoryGap);
+    const int inputRight = InputRight(client.right);
     const HRGN shape = CreateRoundRectRgn(Pixel(listInset), top, inputRight, bottom, diameter, diameter);
     if (!shape) return;
     const auto add = [shape](HRGN part) {
@@ -605,7 +976,7 @@ void QuickSearch::UpdateShape() {
             DeleteObject(part);
         }
     };
-    for (int index = 0; index < static_cast<int>(categories_.size()); ++index) {
+    for (int index = 0; !clipboardOnly_ && index < static_cast<int>(categories_.size()); ++index) {
         const int left = CategoryLeft(client.right, index);
         add(CreateEllipticRgn(left, top, left + diameter, bottom));
     }
@@ -616,12 +987,13 @@ void QuickSearch::UpdateShape() {
 }
 
 void QuickSearch::Layout() {
-    if (!window_ || !detail_) return;
+    if (!window_ || !status_) return;
     RECT client{}; GetClientRect(window_, &client);
     const int listWidth = std::max(1, static_cast<int>(client.right) - 2 * Pixel(listInset));
     const int statusHeight = StatusHeight();
-    const int listBottom = client.bottom - Pixel(bottomPadding) - statusHeight;
-    const int top = ResultTop();
+    const int bottom = client.bottom - Pixel(bottomPadding) - statusHeight;
+    const int listBottom = bottom - (clipboardOnly_ ? ClipboardFooterHeight() : 0);
+    const int top = ResultsTop();
     const int listHeight = results_.empty() ? 0 : std::max(0, listBottom - top);
     const int columns = Grid() ? GridColumns(listWidth) : 1;
     if (columns_ != columns) {
@@ -631,17 +1003,16 @@ void QuickSearch::Layout() {
         SelectResult(selected);
     }
     const int editLeft = Pixel(listInset + 39);
-    const int inputRight = CategoryLeft(client.right, 0) - Pixel(categoryGap);
+    const int inputRight = InputRight(client.right);
     SetWindowPos(edit_, nullptr, editLeft, Pixel(inputTop + 10), std::max(1, inputRight - editLeft - Pixel(16)),
         Pixel(25), SWP_NOZORDER | SWP_NOACTIVATE);
     for (int index = 0; index < static_cast<int>(categories_.size()); ++index) {
         SetWindowPos(categories_[index], nullptr, CategoryLeft(client.right, index), Pixel(inputTop),
             Pixel(categorySize), Pixel(categorySize), SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    SetWindowPos(detail_, nullptr, Pixel(listInset), Pixel(listTop), std::max(1, listWidth - Pixel(detailHintWidth)),
-        Pixel(detailHeight - 3), SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(list_, nullptr, Pixel(listInset), top, listWidth, listHeight, SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(status_, nullptr, Pixel(20), listBottom + Pixel(statusGap), client.right - Pixel(40),
+    if (clipboardType_) LayoutClipboardControls(client.right, bottom);
+    SetWindowPos(status_, nullptr, Pixel(20), bottom + Pixel(statusGap), client.right - Pixel(40),
         statusHeight ? Pixel(statusLineHeight) : 0, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 std::size_t QuickSearch::SelectedResult() const {
@@ -661,7 +1032,7 @@ std::size_t QuickSearch::ResultAtPoint(POINT point) const {
     return static_cast<std::size_t>(row) * columns_ + column;
 }
 void QuickSearch::SelectResult(std::size_t index) {
-    if (index >= results_.size()) { UpdateSelectedDetail(); return; }
+    if (index >= results_.size()) return;
     selectedColumn_ = static_cast<int>(index % columns_);
     const auto row = static_cast<int>(index / columns_);
     SendMessageW(list_, LB_SETCURSEL, row, 0);
@@ -671,21 +1042,6 @@ void QuickSearch::SelectResult(std::size_t index) {
     if (row < top) SendMessageW(list_, LB_SETTOPINDEX, row, 0);
     else if (row >= top + visibleRows) SendMessageW(list_, LB_SETTOPINDEX, row - visibleRows + 1, 0);
     if (Grid()) InvalidateRect(list_, nullptr, FALSE);
-    UpdateSelectedDetail();
-}
-void QuickSearch::UpdateSelectedDetail() {
-    const auto selected = SelectedResult();
-    if (selected >= results_.size()) {
-        if (GetFocus() == detail_) SetFocus(edit_);
-        SetWindowTextW(detail_, L"");
-        ShowWindow(detail_, SW_HIDE);
-        return;
-    }
-    const auto& result = results_[selected];
-    const std::wstring text = category_ == Category::Clipboard ? ClipboardPreview(result.clipboardText, clipboardTextLimit) :
-        result.entry.label + L"  —  " + result.entry.target;
-    SetWindowTextW(detail_, text.c_str());
-    ShowWindow(detail_, SW_SHOWNA);
 }
 void QuickSearch::PopulateList() {
     SendMessageW(list_, WM_SETREDRAW, FALSE, 0);
@@ -701,6 +1057,7 @@ void QuickSearch::PopulateList() {
 }
 void QuickSearch::UpdateResults(bool preserve) {
     if (!window_) return;
+    if (clipboardOnly_) { RequestClipboardPage(!preserve); return; }
     LARGE_INTEGER begin{}, end{}, frequency{};
     QueryPerformanceCounter(&begin); QueryPerformanceFrequency(&frequency);
     std::optional<Result> selected;
@@ -716,21 +1073,14 @@ void QuickSearch::UpdateResults(bool preserve) {
         StartFileSearch(query);
     } else {
         CancelFileSearch();
-        if (category_ == Category::Clipboard) {
-            for (const auto index : clipboardHistory_.Match(query)) {
-                const auto& text = clipboardHistory_.Text(index);
-                LaunchEntry preview;
-                preview.label = ClipboardPreview(text, 160);
-                results_.push_back({std::move(preview), text});
-            }
-        } else if (hasQuery_ && index_) {
+        if (category_ == Category::Applications && hasQuery_ && index_) {
             for (const auto index : MatchApplications(*index_, query)) results_.push_back({(*index_)[index].entry, {}});
         }
     }
     PopulateList();
     SelectResult(0);
     if (selected) for (std::size_t i = 0; i < results_.size(); ++i) {
-        if (category_ == Category::Clipboard ? selected->clipboardText == results_[i].clipboardText : SameLaunch(selected->entry, results_[i].entry)) {
+        if (category_ == Category::Clipboard ? selected->clipboard == results_[i].clipboard : SameLaunch(selected->entry, results_[i].entry)) {
             SelectResult(i); break;
         }
     }
@@ -752,7 +1102,8 @@ void QuickSearch::ResizeToResults() {
             const int count = static_cast<int>(results_.size());
             const int columns = Grid() ? GridColumns(client.right - 2 * Pixel(listInset)) : 1;
             const int rows = std::min((count + columns - 1) / columns, Grid() ? maxGridRows : maxRows);
-            desiredHeight = ResultTop() + Pixel(bottomPadding) + StatusHeight() + ResultHeight() * rows;
+            desiredHeight = ResultsTop() + Pixel(bottomPadding) + StatusHeight() + ResultHeight() * rows +
+                (clipboardOnly_ ? ClipboardFooterHeight() : 0);
         }
         const int height = std::min(desiredHeight,
             static_cast<int>(monitor.rcWork.bottom - bounds.top - 8));
@@ -801,8 +1152,12 @@ void QuickSearch::UpdateStatus() {
     if (!error_.empty()) status = error_.c_str();
     else if (category_ == Category::Clipboard) {
         if (!clipboardRequested_) status = text.clipboardOff;
+        else if (const auto problem = ClipboardProblem()) status = problem;
         else if (!clipboardListening_) status = text.clipboardUnavailable;
-        else if (results_.empty()) status = hasQuery_ ? text.clipboardNoMatches : text.clipboardEmpty;
+        else if (clipboardInvalidDates_) status = ClipboardTexts(language_).invalidDates;
+        else if (clipboardPending_) status = ClipboardTexts(language_).loading;
+        else if (results_.empty()) status = hasQuery_ || ClipboardPeriod() > 0 || SendMessageW(clipboardType_, CB_GETCURSEL, 0, 0) > 0 ?
+            text.clipboardNoMatches : text.clipboardEmpty;
         else status = text.clipboardHint;
     } else if (hasQuery_ && category_ == Category::Files) {
         if (fileStatus_ == FileSearchStatus::Unavailable || fileStatus_ == FileSearchStatus::Failed) status = text.filesUnavailable;
@@ -822,7 +1177,7 @@ void QuickSearch::OpenSelection(bool newInstance) {
     const auto selected = SelectedResult();
     if (selected >= results_.size()) return;
     if (category_ == Category::Clipboard) {
-        ApplyClipboardAction(ClipboardAction::Copy, results_[selected].clipboardText, true);
+        ApplyClipboardAction(ClipboardAction::Copy, results_[selected].clipboard, true);
         return;
     }
     const bool file = category_ == Category::Files;
@@ -837,24 +1192,46 @@ bool QuickSearch::PreTranslate(const MSG& message) {
     if (message.message == WM_IME_ENDCOMPOSITION) composing_ = false;
     if (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) {
         if (composing_ || message.wParam == VK_PROCESSKEY) return false;
-        if (message.wParam == VK_ESCAPE) { Hide(); return true; }
+        if (message.wParam == VK_ESCAPE) {
+            if (clipboardPreviewVisible_) { SetFocus(edit_); SetClipboardPreview(nullptr); }
+            else if (clipboardOnly_ && (SendMessageW(clipboardType_, CB_GETDROPPEDSTATE, 0, 0) ||
+                SendMessageW(clipboardPeriod_, CB_GETDROPPEDSTATE, 0, 0) ||
+                SendMessageW(clipboardFrom_, DTM_GETMONTHCAL, 0, 0) || SendMessageW(clipboardUntil_, DTM_GETMONTHCAL, 0, 0))) return false;
+            else Hide();
+            return true;
+        }
+        if (message.wParam == VK_F2 && clipboardOnly_) {
+            const auto selected = SelectedResult();
+            if (selected < results_.size()) ApplyClipboardAction(ClipboardAction::View, results_[selected].clipboard);
+            return true;
+        }
         if (message.wParam == VK_RETURN) {
+            if (clipboardOnly_ && message.hwnd != edit_ && message.hwnd != list_ && message.hwnd != window_) {
+                if (message.hwnd == clipboardReset_ || message.hwnd == clipboardPrevious_ || message.hwnd == clipboardNext_)
+                    SendMessageW(message.hwnd, BM_CLICK, 0, 0);
+                else return false;
+                return true;
+            }
             const auto button = std::find(categories_.begin(), categories_.end(), message.hwnd);
             if (button != categories_.end()) SelectCategory(static_cast<Category>(button - categories_.begin()));
             else OpenSelection((GetKeyState(VK_SHIFT) & 0x8000) != 0);
             return true;
         }
         if (message.wParam == VK_TAB) {
-            std::array<HWND, 5> order{edit_, detail_, categories_[0], categories_[1], categories_[2]};
+            const auto order = clipboardOnly_ ? std::vector<HWND>{edit_, clipboardType_, clipboardPeriod_, clipboardFrom_, clipboardUntil_,
+                clipboardReset_, clipboardPrevious_, clipboardNext_, clipboardPreview_} :
+                std::vector<HWND>{edit_, categories_[0], categories_[1], categories_[2]};
             const auto focused = std::find(order.begin(), order.end(), message.hwnd);
             const auto count = static_cast<int>(order.size());
             const int step = (GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1;
             int index = focused == order.end() ? 0 : static_cast<int>(focused - order.begin());
-            do { index = (index + step + count) % count; } while (order[index] == detail_ && !IsWindowVisible(detail_));
+            do { index = (index + step + count) % count; } while (order[index] != edit_ &&
+                (!IsWindowVisible(order[index]) || !IsWindowEnabled(order[index])));
             SetFocus(order[index]);
             return true;
         }
-        if (message.hwnd == detail_ || std::find(categories_.begin(), categories_.end(), message.hwnd) != categories_.end()) return false;
+        if (clipboardOnly_ && message.hwnd != edit_ && message.hwnd != list_ && message.hwnd != window_) return false;
+        if (std::find(categories_.begin(), categories_.end(), message.hwnd) != categories_.end()) return false;
         const bool horizontalArrow = Grid() && !results_.empty() && message.message == WM_KEYDOWN &&
             (message.wParam == VK_LEFT || message.wParam == VK_RIGHT) &&
             !(GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_SHIFT) & 0x8000);
@@ -917,6 +1294,80 @@ void QuickSearch::PaintCategory(const DRAWITEMSTRUCT& item) {
     canvas.Rim(bounds, radius, selected || focused ? accent : border, focused ? 2.0f : 1.0f);
     canvas.SvgIcon(categoryIcons[index], D2D1::Point2F((width - iconSize) / 2, (height - iconSize) / 2), iconSize, color);
 }
+
+void QuickSearch::PaintClipboardControl(const glass::ControlPaint& item) {
+    const int id = GetDlgCtrlID(item.window);
+    const bool combo = IsHistoryCombo(id);
+    const auto selection = combo ? SendMessageW(item.window, CB_GETCURSEL, 0, 0) : CB_ERR;
+    const bool expanded = combo && SendMessageW(item.window, CB_GETDROPPEDSTATE, 0, 0) != 0;
+    std::wstring label;
+    if (combo) label = ComboLabel(item.window, selection);
+    else {
+        wchar_t text[64]{};
+        GetWindowTextW(item.window, text, static_cast<int>(std::size(text)));
+        label = text;
+    }
+    const bool disabled = (item.state & (ODS_DISABLED | ODS_GRAYED)) != 0;
+    const bool focused = !disabled && (item.state & ODS_FOCUS) != 0;
+    const bool pressed = !disabled && ((item.state & ODS_SELECTED) != 0 || expanded);
+    const bool active = !disabled && selection > 0;
+    const bool hover = !disabled && glass::Hovered(item.window);
+    const bool highContrast = settingsTheme::highContrast;
+    const auto accent = dark_ ? darkAccent : settingsTheme::accent;
+    const auto pressedFill = dark_ ? darkHighlight : settingsTheme::panelPressed;
+    const auto hoverFill = dark_ ? settingsTheme::trayMenuBorder : settingsTheme::panelHover;
+    auto fill = id == historyReset || disabled ? SearchSurface(dark_) : SearchInput(dark_);
+    if (pressed || (active && hover && !highContrast)) fill = pressedFill;
+    else if (active) fill = dark_ ? darkInput : settingsTheme::panelSelection;
+    else if (hover) fill = hoverFill;
+    auto text = disabled ? (highContrast ? GetSysColor(COLOR_GRAYTEXT) : SearchMuted(dark_)) : SearchText(dark_);
+    if (highContrast && (pressed || active)) text = settingsTheme::panelSelectedText;
+    else if (active) text = dark_ ? darkAccent : settingsTheme::panelSelectedText;
+    const auto border = disabled ? SearchBorder(dark_) : dark_ ? darkBorder : settingsTheme::panelControlBorder;
+    const auto dpi = GetDpiForWindow(window_);
+    const float width = (item.rectangle.right - item.rectangle.left) * 96.0f / dpi;
+    const float height = (item.rectangle.bottom - item.rectangle.top) * 96.0f / dpi;
+    if (!item.dc || width < 8 || height < 8) return;
+    glass::Canvas canvas(item.dc, item.rectangle, dpi);
+    canvas.Clear(glass::Color(SearchSurface(dark_)));
+    const auto bounds = D2D1::RectF(1, 1, width - 1, height - 1);
+    canvas.Round(bounds, 8, glass::Color(fill));
+    canvas.Rim(bounds, 8, glass::Color(focused || expanded || active || (highContrast && hover) ? accent : border), focused ? 2.0f : 1.0f);
+    const bool previous = id == historyPrevious, next = id == historyNext;
+    const auto color = glass::Color(text);
+    if (width >= 42) {
+        const auto textBounds = D2D1::RectF(previous ? 23.0f : 10.0f, 0, width - (combo ? 29.0f : next ? 23.0f : 10.0f), height);
+        canvas.Text(label, textBounds, color, glass::Font::Detail, combo ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+    if (width >= 24 && (combo || previous || next))
+        PaintChevron(canvas, previous ? 13 : width - 13, height / 2, !combo, previous || expanded ? -1.0f : 1.0f, color);
+}
+
+void QuickSearch::PaintClipboardOption(const DRAWITEMSTRUCT& item) {
+    const auto combo = GetDlgItem(window_, static_cast<int>(item.CtlID));
+    if (item.itemState & ODS_COMBOBOXEDIT) {
+        if (combo) InvalidateRect(combo, nullptr, FALSE);
+        return;
+    }
+    if (!combo || item.itemID == static_cast<UINT>(-1)) return;
+    const auto label = ComboLabel(combo, item.itemID);
+    const bool selected = (item.itemState & ODS_SELECTED) != 0;
+    const bool focused = (item.itemState & (ODS_FOCUS | ODS_NOFOCUSRECT)) == ODS_FOCUS;
+    const auto dpi = GetDpiForWindow(window_);
+    const float width = (item.rcItem.right - item.rcItem.left) * 96.0f / dpi;
+    const float height = (item.rcItem.bottom - item.rcItem.top) * 96.0f / dpi;
+    glass::Canvas canvas(item.hDC, item.rcItem, dpi);
+    canvas.Clear(glass::Color(SearchSurface(dark_)));
+    const auto bounds = D2D1::RectF(3, 1, width - 3, height - 1);
+    if (selected) canvas.Round(bounds, 6, glass::Color(dark_ ? darkHighlight : settingsTheme::panelSelection));
+    const auto text = selected ? (dark_ ? darkAccent : settingsTheme::panelSelectedText) : SearchText(dark_);
+    if (focused) {
+        const auto focus = settingsTheme::highContrast ? text : (dark_ ? darkAccent : settingsTheme::accent);
+        canvas.Rim(bounds, 6, glass::Color(focus));
+    }
+    canvas.Text(label, D2D1::RectF(10, 0, width - 10, height), glass::Color(text), glass::Font::Detail);
+}
+
 void QuickSearch::PaintResults(const DRAWITEMSTRUCT& item) {
     glass::Canvas canvas(item.hDC, item.rcItem, GetDpiForWindow(window_));
     canvas.Clear(glass::Color(SearchSurface(dark_)));
@@ -951,8 +1402,17 @@ void QuickSearch::PaintResult(glass::Canvas& canvas, std::size_t index, float wi
     const auto color = glass::Color(selected && settingsTheme::highContrast ? settingsTheme::panelSelectedText : SearchText(dark_));
     const auto muted = selected && settingsTheme::highContrast ? color : glass::Color(SearchMuted(dark_));
     if (clipboard) {
-        canvas.SvgIcon(IDR_ICON_SEARCH_CLIPBOARD, D2D1::Point2F(14, 12), 18, muted);
-        canvas.Text(entry.label, D2D1::RectF(44, 0, width - 12, rowHeight), color, glass::Font::Result);
+        if (const auto& image = results_[index].thumbnail) {
+            const auto& thumb = *image;
+            const float scale = std::min(38.0f / thumb.width, 32.0f / thumb.height);
+            const float left = 28 - thumb.width * scale / 2;
+            const float top = (rowHeight - thumb.height * scale) / 2;
+            canvas.Image(thumb, D2D1::RectF(left, top, left + thumb.width * scale, top + thumb.height * scale));
+        } else {
+            canvas.SvgIcon(IDR_ICON_SEARCH_CLIPBOARD, D2D1::Point2F(19, 12), 18, muted);
+        }
+        canvas.Text(entry.label, D2D1::RectF(56, 3, width - 12, 23), color, glass::Font::Result);
+        canvas.Text(entry.target, D2D1::RectF(56, 22, width - 12, rowHeight - 2), muted, glass::Font::Compact);
         return;
     }
     const IconSpec spec{L"", entry.iconPath.empty() ? entry.target : entry.iconPath, file ? SIID_DOCNOASSOC : SIID_APPLICATION, false, entry.iconIndex,
@@ -1043,8 +1503,7 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
             const float width = bounds.right * unit;
             const float height = bounds.bottom * unit;
             const auto muted = glass::Color(SearchMuted(dark_));
-            const float right = width - listInset;
-            const float inputRight = (CategoryLeft(bounds.right, 0) - Pixel(categoryGap)) * unit;
+            const float inputRight = InputRight(bounds.right) * unit;
             const auto input = D2D1::RectF(Pixel(listInset) * unit + rimInset, Pixel(inputTop) * unit + rimInset,
                 inputRight - rimInset, (Pixel(inputTop) + Pixel(categorySize)) * unit - rimInset);
             const auto border = glass::Color(dark_ ? darkBorder : settingsTheme::panelControlBorder);
@@ -1057,8 +1516,6 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
                 canvas.Rim(D2D1::RectF(rimInset, Pixel(panelTop) * unit + rimInset, width - rimInset, height - rimInset),
                     panelRadius - rimInset, glass::Color(SearchBorder(dark_)));
             }
-            if (!results_.empty()) canvas.Text(L"Tab", D2D1::RectF(right - detailHintWidth, listTop, right, listTop + detailHeight - 3),
-                muted, glass::Font::Compact, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
         EndPaint(window, &paint); return 0;
     }
@@ -1067,21 +1524,37 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
         SetTextColor(reinterpret_cast<HDC>(wparam), SearchText(dark_));
         return reinterpret_cast<LRESULT>(inputBackground_);
     case WM_CTLCOLORSTATIC:
-    case WM_CTLCOLORLISTBOX:
-        if (reinterpret_cast<HWND>(lparam) == detail_) {
-            SetBkColor(reinterpret_cast<HDC>(wparam), SearchInput(dark_));
-            SetTextColor(reinterpret_cast<HDC>(wparam), SearchText(dark_));
-            return reinterpret_cast<LRESULT>(inputBackground_);
-        }
+    case WM_CTLCOLORLISTBOX: {
+        const auto control = reinterpret_cast<HWND>(lparam);
+        const bool caption = control == status_ || control == clipboardPageLabel_ ||
+            control == clipboardFromLabel_ || control == clipboardUntilLabel_;
         SetBkColor(reinterpret_cast<HDC>(wparam), SearchSurface(dark_));
-        SetTextColor(reinterpret_cast<HDC>(wparam), reinterpret_cast<HWND>(lparam) == status_ ? SearchMuted(dark_) : SearchText(dark_));
+        SetTextColor(reinterpret_cast<HDC>(wparam), caption ? SearchMuted(dark_) : SearchText(dark_));
         return reinterpret_cast<LRESULT>(background_);
-    case WM_MEASUREITEM:
-        reinterpret_cast<MEASUREITEMSTRUCT*>(lparam)->itemHeight = static_cast<UINT>(ResultHeight()); return TRUE;
+    }
+    case WM_MEASUREITEM: {
+        auto& item = *reinterpret_cast<MEASUREITEMSTRUCT*>(lparam);
+        if (item.CtlType == ODT_LISTBOX && item.CtlID == searchList) item.itemHeight = ResultHeight();
+        else if (item.CtlType == ODT_COMBOBOX && IsHistoryCombo(static_cast<int>(item.CtlID))) item.itemHeight = Pixel(historyOptionHeight);
+        else break;
+        return TRUE;
+    }
+    case glass::paintControlMessage: {
+        const auto& item = *reinterpret_cast<const glass::ControlPaint*>(lparam);
+        if (IsHistoryCombo(GetDlgCtrlID(item.window))) PaintClipboardControl(item);
+        return 0;
+    }
     case WM_DRAWITEM: {
         const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(lparam);
-        if (item.CtlID == searchList) { PaintResults(item); return TRUE; }
-        if (item.CtlID >= firstCategory && item.CtlID < firstCategory + categories_.size()) { PaintCategory(item); return TRUE; }
+        if (item.CtlType == ODT_LISTBOX && item.CtlID == searchList) { PaintResults(item); return TRUE; }
+        if (item.CtlType == ODT_COMBOBOX && IsHistoryCombo(static_cast<int>(item.CtlID))) { PaintClipboardOption(item); return TRUE; }
+        if (item.CtlType == ODT_BUTTON) {
+            if (item.CtlID >= firstCategory && item.CtlID < firstCategory + categories_.size()) { PaintCategory(item); return TRUE; }
+            if (item.CtlID == historyReset || item.CtlID == historyPrevious || item.CtlID == historyNext) {
+                PaintClipboardControl({item.hwndItem, item.hDC, item.rcItem, item.itemState});
+                return TRUE;
+            }
+        }
         break;
     }
     case WM_CONTEXTMENU:
@@ -1092,18 +1565,54 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
         break;
     case WM_COMMAND:
         if (LOWORD(wparam) == searchEdit && HIWORD(wparam) == EN_CHANGE) UpdateResults();
-        if (LOWORD(wparam) == searchList && HIWORD(wparam) == LBN_SELCHANGE) UpdateSelectedDetail();
         if (LOWORD(wparam) >= firstCategory && LOWORD(wparam) < firstCategory + static_cast<int>(categories_.size()) && HIWORD(wparam) == BN_CLICKED)
             SelectCategory(static_cast<Category>(LOWORD(wparam) - firstCategory));
+        if (clipboardOnly_) {
+            const int id = LOWORD(wparam), event = HIWORD(wparam);
+            if (IsHistoryCombo(id)) {
+                if (event == CBN_SELCHANGE) RequestClipboardPage(true);
+                if (event == CBN_SELCHANGE || event == CBN_DROPDOWN || event == CBN_CLOSEUP)
+                    InvalidateRect(reinterpret_cast<HWND>(lparam), nullptr, FALSE);
+            }
+            if (id == historyReset && event == BN_CLICKED) {
+                SendMessageW(clipboardType_, CB_SETCURSEL, 0, 0);
+                SendMessageW(clipboardPeriod_, CB_SETCURSEL, 0, 0);
+                InvalidateRect(clipboardType_, nullptr, FALSE);
+                InvalidateRect(clipboardPeriod_, nullptr, FALSE);
+                SendMessageW(clipboardFrom_, DTM_SETSYSTEMTIME, GDT_NONE, 0);
+                SendMessageW(clipboardUntil_, DTM_SETSYSTEMTIME, GDT_NONE, 0);
+                if (GetWindowTextLengthW(edit_)) SetWindowTextW(edit_, L"");
+                else RequestClipboardPage(true);
+                SetFocus(edit_);
+            }
+            if (event == BN_CLICKED && ((id == historyPrevious && clipboardPage_ > 0) ||
+                (id == historyNext && (clipboardPage_ + 1) * clipboardPageSize < clipboardCount_))) {
+                if (id == historyPrevious) --clipboardPage_;
+                else ++clipboardPage_;
+                SetFocus(edit_);
+                RequestClipboardPage(false);
+            }
+        }
         return 0;
+    case WM_NOTIFY: {
+        const auto* notify = reinterpret_cast<const NMHDR*>(lparam);
+        if (clipboardOnly_ && notify && (notify->idFrom == historyFrom || notify->idFrom == historyUntil)) {
+            if (notify->code == DTN_DATETIMECHANGE && ClipboardPeriod() == 3) RequestClipboardPage(true);
+            if (notify->code == DTN_DROPDOWN) ThemeClipboardCalendar(DateTime_GetMonthCal(notify->hwndFrom));
+        }
+        return 0;
+    }
     case iconReady:
         if (icons_) icons_->AcknowledgeNotifications();
         InvalidateRect(list_, nullptr, FALSE); return 0;
     case WM_ACTIVATE:
         if (LOWORD(wparam) == WA_INACTIVE && !opening_) {
             wchar_t className[64]{};
-            GetClassNameW(reinterpret_cast<HWND>(lparam), className, 64);
-            if (_wcsicmp(className, L"IME") != 0 && _wcsicmp(className, L"MSCTFIME UI") != 0) PostMessageW(window, closeSearch, 0, 0);
+            const auto next = reinterpret_cast<HWND>(lparam);
+            GetClassNameW(next, className, 64);
+            if (_wcsicmp(className, L"IME") != 0 && _wcsicmp(className, L"MSCTFIME UI") != 0 &&
+                _wcsicmp(className, L"ComboLBox") != 0 && _wcsicmp(className, MONTHCAL_CLASSW) != 0 &&
+                (!next || !IsChild(window, next))) PostMessageW(window, closeSearch, 0, 0);
         }
         return 0;
     case WM_DPICHANGED: {
@@ -1116,7 +1625,10 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
             SendMessageW(edit_, WM_SETFONT, reinterpret_cast<WPARAM>(input), TRUE);
             SendMessageW(list_, WM_SETFONT, reinterpret_cast<WPARAM>(body), TRUE);
             SendMessageW(status_, WM_SETFONT, reinterpret_cast<WPARAM>(body), TRUE);
-            SendMessageW(detail_, WM_SETFONT, reinterpret_cast<WPARAM>(body), TRUE);
+            for (const auto control : {clipboardType_, clipboardPeriod_, clipboardReset_, clipboardFrom_, clipboardUntil_,
+                clipboardFromLabel_, clipboardUntilLabel_, clipboardPrevious_, clipboardNext_, clipboardPageLabel_, clipboardPreview_}) {
+                if (control) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(body), TRUE);
+            }
             DeleteObject(inputFont_); DeleteObject(bodyFont_); inputFont_ = input; bodyFont_ = body;
         } else { if (input) DeleteObject(input); if (body) DeleteObject(body); }
         SendMessageW(list_, LB_SETITEMHEIGHT, 0, ResultHeight());
@@ -1124,6 +1636,7 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
         ResizeToResults(); return 0;
     }
     case WM_THEMECHANGED:
+    case WM_SYSCOLORCHANGE:
     case WM_SETTINGCHANGE:
     case WM_DWMCOMPOSITIONCHANGED:
         RefreshColors(); return 0;
@@ -1132,15 +1645,21 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
     case WM_NCDESTROY: {
         CancelFileSearch();
         icons_.reset(); results_.clear(); error_.clear(); composing_ = false; hasQuery_ = false; wheelRemainder_ = 0;
-        columns_ = 1; selectedColumn_ = 0; category_ = Category::Applications;
+        columns_ = 1; selectedColumn_ = 0; category_ = Category::Applications; clipboardOnly_ = false;
         if (inputFont_) DeleteObject(inputFont_);
         if (bodyFont_) DeleteObject(bodyFont_);
         if (background_) DeleteObject(background_);
         if (inputBackground_) DeleteObject(inputBackground_);
         inputFont_ = bodyFont_ = nullptr; background_ = inputBackground_ = nullptr;
-        edit_ = list_ = status_ = detail_ = nullptr; window_ = nullptr;
+        edit_ = list_ = status_ = nullptr; window_ = nullptr;
+        clipboardType_ = clipboardPeriod_ = clipboardReset_ = nullptr;
+        clipboardFrom_ = clipboardUntil_ = clipboardFromLabel_ = clipboardUntilLabel_ = nullptr;
+        clipboardPrevious_ = clipboardNext_ = clipboardPageLabel_ = clipboardPreview_ = nullptr;
+        clipboardPage_ = clipboardCount_ = 0;
+        clipboardPending_ = clipboardInvalidDates_ = clipboardPreviewVisible_ = false;
         tooltip_ = edgeWindow_ = nullptr; categories_.fill(nullptr);
         RemovePropW(window, L"WinDock.SearchMatchUs"); RemovePropW(window, L"WinDock.SearchCatalogCount");
+        RemovePropW(window, L"Nuvio.ClipboardResults");
         glass_.reset();
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
         return DefWindowProcW(window, message, wparam, lparam);

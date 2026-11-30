@@ -2,6 +2,7 @@
 
 #include "applications.hpp"
 #include <array>
+#include <memory>
 #include <stop_token>
 #include <string_view>
 
@@ -16,17 +17,13 @@ std::vector<SearchApplication> BuildSearchIndex(std::vector<LaunchEntry> entries
 std::vector<std::size_t> MatchApplications(const std::vector<SearchApplication>& index,
     const std::wstring& query, std::size_t limit = 100);
 
-inline constexpr std::size_t clipboardHistoryLimit = 50, clipboardTextLimit = 32768;
-class ClipboardHistory {
-public:
-    bool Remember(std::wstring text);
-    bool Remove(std::wstring_view text);
-    void Clear() { entries_.clear(); }
-    std::vector<std::size_t> Match(std::wstring_view query) const;
-    const std::wstring& Text(std::size_t index) const { return entries_[index]; }
-private:
-    std::vector<std::wstring> entries_;
+inline constexpr std::size_t clipboardTextLimit = 32768;
+inline constexpr std::size_t clipboardImageLimit = 64 * 1024 * 1024;
+struct ClipboardImage {
+    UINT width = 0, height = 0;
+    std::vector<BYTE> pixels;
 };
+bool ValidClipboardImageSize(UINT width, UINT height);
 
 // Includes launchable Shell applications, without changing the settings scanner's scope.
 std::vector<LaunchEntry> DiscoverSearchApplications(std::stop_token cancel = {});
