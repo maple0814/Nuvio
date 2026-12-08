@@ -762,7 +762,36 @@ try {
     $list = [QuickSearchProbe]::GetDlgItem($search,102)
     $footer = [QuickSearchProbe]::GetDlgItem($search,103)
     $fileTimes = @()
+    Set-Query $search 'WinDock Search Fixture'
+    Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 -and
+        [QuickSearchProbe]::ListItemText($list,0) -match 'WinDock Search Fixture' -and
+        ![QuickSearchProbe]::Text($footer) } 'Search did not open with the app filter selected.'
+    Click $search 105
+    if ($IndexedFixture) {
+        Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 2 } 'Clicking the default app filter did not restore both sources.' 2500
+        $mixedApp = [QuickSearchProbe]::ListItemText($list,0)
+        $mixedFile = [QuickSearchProbe]::ListItemText($list,1)
+        Assert ($mixedFile -match '^WinDock Search Fixture\..+$') 'The matching file is visible beside the app'
+        Assert ((Send $list 0x0188).ToInt32() -in @(0,1)) 'A result remains selected as both sources finish'
+        [QuickSearchProbe]::Capture($search,(Join-Path $outputFolder 'search-mixed-zh.png'))
+    } else {
+        Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 -and
+            [QuickSearchProbe]::Text($footer) -match '不可用' } 'Clearing the app filter did not retain the app and show the unavailable file status.'
+    }
+    Click $search 105
+    Assert ((Send $list 0x018b).ToInt32() -eq 1 -and ![QuickSearchProbe]::Text($footer)) 'App filter hides files and their status without clearing the query'
+    if ($IndexedFixture) {
+        Assert ($mixedApp -ne $mixedFile -and [QuickSearchProbe]::ListItemText($list,0) -eq $mixedApp) 'The app filter retains the same application as the mixed list'
+    }
     Click $search 106
+    if ($IndexedFixture) {
+        Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 -and
+            [QuickSearchProbe]::ListItemText($list,0) -eq $mixedFile } 'File filter did not retain the query and show only files.' 2500
+        Click $search 106
+        Assert ((Send $list 0x018b).ToInt32() -eq 2) 'Clicking the active file filter restores both sources'
+        Click $search 106
+    }
+    Set-Query $search ''
     Assert ((Send $list 0x018b).ToInt64() -eq 0) 'File search opens without default results'
     Set-Query $search 'WinDock Search Fixture'
     if ($IndexedFixture) {

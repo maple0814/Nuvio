@@ -216,6 +216,7 @@ const QuickSearchStrings& SearchTexts(Language language) {
         L"Quick Search is off.", L"applications",
         L"Search files...", L"No matching files.", L"File search unavailable. Check that Everything is running.",
         L"Searching files...", L"Everything is indexing...", L"File search timed out.",
+        L"Search apps and files...", L"No matching apps or files.", L"Show apps and files",
         {L"Apps", L"Files", L"Clipboard"},
         L"Enable clipboard history", L"Search clipboard history...", L"Turn on clipboard history in Clipboard settings.",
         L"Clipboard history is unavailable.", L"Copy text or an image to start your history.", L"No matching clipboard entries.",
@@ -237,6 +238,7 @@ const QuickSearchStrings& SearchTexts(Language language) {
         L"快捷搜索已关闭。", L"个应用",
         L"搜索文件...", L"没有匹配的文件。", L"文件搜索不可用，请检查 Everything 是否正在运行。",
         L"正在搜索文件...", L"Everything 正在建立索引...", L"文件搜索超时。",
+        L"搜索应用和文件...", L"没有匹配的应用或文件。", L"显示应用和文件",
         {L"应用", L"文件", L"剪贴板"},
         L"启用剪贴板历史", L"搜索剪贴板历史...", L"请在剪贴板设置中启用剪贴板历史。",
         L"剪贴板历史暂不可用。", L"复制文本或图片，即可开始记录。", L"没有匹配的剪贴板记录。",
@@ -512,9 +514,9 @@ bool QuickSearch::HandleMessage(UINT message, WPARAM wparam) {
     auto snapshot = catalog_.Snapshot(failed_);
     if (snapshot) {
         index_ = std::move(snapshot);
-        if (window_ && category_ == Category::Applications) UpdateResults(true);
+        if (window_ && IncludesApplications()) UpdateResults(true);
     }
-    else if (window_ && category_ == Category::Applications) UpdateStatus();
+    else if (window_ && IncludesApplications()) UpdateStatus();
     return true;
 }
 int QuickSearch::Pixel(int value) const { return MulDiv(value, static_cast<int>(GetDpiForWindow(window_)), 96); }
@@ -640,7 +642,7 @@ void QuickSearch::CreateControls() {
 
 void QuickSearch::UpdateHeader() {
     const auto& text = SearchTexts(language_);
-    const wchar_t* prompts[]{text.placeholder, text.filesPlaceholder, text.clipboardPlaceholder};
+    const wchar_t* prompts[]{text.placeholder, text.filesPlaceholder, text.clipboardPlaceholder, text.allPlaceholder};
     SendMessageW(edit_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(prompts[static_cast<int>(category_)]));
     for (std::size_t index = 0; index < categories_.size(); ++index) {
         const HWND button = categories_[index];
@@ -650,7 +652,8 @@ void QuickSearch::UpdateHeader() {
         tool.uFlags = TTF_IDISHWND;
         tool.hwnd = window_;
         tool.uId = reinterpret_cast<UINT_PTR>(button);
-        tool.lpszText = const_cast<wchar_t*>(text.categories[index]);
+        const bool activeFilter = index < static_cast<std::size_t>(Category::Clipboard) && index == static_cast<std::size_t>(category_);
+        tool.lpszText = const_cast<wchar_t*>(activeFilter ? text.clearFilter : text.categories[index]);
         SendMessageW(tooltip_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&tool));
         InvalidateRect(button, nullptr, FALSE);
     }
@@ -846,6 +849,7 @@ void QuickSearch::SelectCategory(Category category) {
         ToggleClipboard();
         return;
     }
+    if (category == category_ && category != Category::Clipboard) category = Category::All;
     if (category != category_) {
         category_ = category;
         wheelRemainder_ = 0;
@@ -1069,24 +1073,34 @@ void QuickSearch::UpdateResults(bool preserve) {
     const bool hadResults = !results_.empty();
     hasQuery_ = query.find_first_not_of(L" \t\r\n\f\v\u3000") != std::wstring::npos;
     results_.clear();
-    if (category_ == Category::Files && hasQuery_) {
-        StartFileSearch(query);
-    } else {
-        CancelFileSearch();
-        if (category_ == Category::Applications && hasQuery_ && index_) {
-            for (const auto index : MatchApplications(*index_, query)) results_.push_back({(*index_)[index].entry, {}});
+    if (hasQuery_ && IncludesFiles()) {
+        if (fileQuery_ != query) StartFileSearch(query);
+    } else CancelFileSearch();
+
+    std::vector<std::size_t> matches;
+    if (hasQuery_ && IncludesApplications() && index_) matches = MatchApplications(*index_, query);
+    const auto files = fileStatus_ == FileSearchStatus::Ready ? fileSearch_.Snapshot() : nullptr;
+    const auto fileCount = files && files->generation == fileGeneration_ ? files->results.size() : 0;
+    results_.reserve(matches.size() + fileCount);
+    for (std::size_t rank = 0; rank < std::max(matches.size(), fileCount); ++rank) {
+        if (rank < matches.size()) results_.push_back({(*index_)[matches[rank]].entry, {}, {}, false});
+        if (rank < fileCount) {
+            LaunchEntry entry;
+            entry.target = files->results[rank].path;
+            entry.label = std::filesystem::path(entry.target).filename().wstring();
+            entry.destination = true;
+            results_.push_back({std::move(entry), {}, {}, true});
         }
     }
     PopulateList();
-    SelectResult(0);
-    if (selected) for (std::size_t i = 0; i < results_.size(); ++i) {
-        if (category_ == Category::Clipboard ? selected->clipboard == results_[i].clipboard : SameLaunch(selected->entry, results_[i].entry)) {
-            SelectResult(i); break;
-        }
-    }
+    const auto selection = selected ? std::find_if(results_.begin(), results_.end(), [&](const Result& result) {
+        return selected->file == result.file && SameLaunch(selected->entry, result.entry);
+    }) : results_.end();
+    if (!preserve) error_.clear();
+    UpdateStatus();
+    SelectResult(selection == results_.end() ? 0 : static_cast<std::size_t>(selection - results_.begin()));
     if (hadQuery != hasQuery_ || hadResults != !results_.empty()) InvalidateRect(window_, nullptr, FALSE);
     InvalidateRect(list_, nullptr, FALSE);
-    error_.clear(); UpdateStatus();
     QueryPerformanceCounter(&end);
     const auto microseconds = (end.QuadPart - begin.QuadPart) * 1000000 / frequency.QuadPart;
     SetPropW(window_, L"WinDock.SearchMatchUs", reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(microseconds + 1)));
@@ -1128,22 +1142,11 @@ void QuickSearch::CancelFileSearch() {
 }
 
 void QuickSearch::ApplyFileResults() {
-    if (!window_ || category_ != Category::Files || fileStatus_ != FileSearchStatus::Searching) return;
+    if (!window_ || !IncludesFiles() || fileStatus_ != FileSearchStatus::Searching) return;
     const auto snapshot = fileSearch_.Snapshot();
     if (!snapshot || snapshot->generation != fileGeneration_) return;
     fileStatus_ = snapshot->status;
-    for (const auto& file : snapshot->results) {
-        LaunchEntry entry;
-        entry.label = std::filesystem::path(file.path).filename().wstring();
-        entry.target = file.path; entry.destination = true;
-        if (SendMessageW(list_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(entry.label.c_str())) >= 0)
-            results_.push_back({std::move(entry), {}});
-    }
-    if (!results_.empty()) {
-        SelectResult(0);
-        InvalidateRect(window_, nullptr, FALSE);
-    }
-    UpdateStatus(); InvalidateRect(list_, nullptr, FALSE);
+    UpdateResults(true);
 }
 void QuickSearch::UpdateStatus() {
     if (!status_) return;
@@ -1159,15 +1162,24 @@ void QuickSearch::UpdateStatus() {
         else if (results_.empty()) status = hasQuery_ || ClipboardPeriod() > 0 || SendMessageW(clipboardType_, CB_GETCURSEL, 0, 0) > 0 ?
             text.clipboardNoMatches : text.clipboardEmpty;
         else status = text.clipboardHint;
-    } else if (hasQuery_ && category_ == Category::Files) {
-        if (fileStatus_ == FileSearchStatus::Unavailable || fileStatus_ == FileSearchStatus::Failed) status = text.filesUnavailable;
-        else if (fileStatus_ == FileSearchStatus::Indexing) status = text.filesIndexing;
-        else if (fileStatus_ == FileSearchStatus::Timeout) status = text.filesTimeout;
-        else if (fileStatus_ == FileSearchStatus::Searching) status = text.filesLoading;
-        else if (results_.empty()) status = text.filesNoMatches;
     } else if (hasQuery_) {
-        if (failed_) status = text.scanFailed;
-        else if (results_.empty()) status = index_ ? text.noMatches : text.loading;
+        if (IncludesFiles()) {
+            switch (fileStatus_) {
+            case FileSearchStatus::Unavailable: case FileSearchStatus::Failed: status = text.filesUnavailable; break;
+            case FileSearchStatus::Indexing: status = text.filesIndexing; break;
+            case FileSearchStatus::Timeout: status = text.filesTimeout; break;
+            case FileSearchStatus::Searching: status = text.filesLoading; break;
+            default: break;
+            }
+        }
+        if (!*status) {
+            if (IncludesApplications() && failed_) status = text.scanFailed;
+            else if (results_.empty()) {
+                if (category_ == Category::Files) status = text.filesNoMatches;
+                else if (!index_) status = text.loading;
+                else status = category_ == Category::All ? text.allNoMatches : text.noMatches;
+            }
+        }
     }
     SetWindowTextW(status_, status);
     ResizeToResults();
@@ -1180,7 +1192,7 @@ void QuickSearch::OpenSelection(bool newInstance) {
         ApplyClipboardAction(ClipboardAction::Copy, results_[selected].clipboard, true);
         return;
     }
-    const bool file = category_ == Category::Files;
+    const bool file = results_[selected].file;
     const auto entry = results_[selected].entry;
     DWORD error = ERROR_SUCCESS;
     if (file ? LaunchApplication(window_, entry, error) : open_(entry, newInstance, error)) Hide();

@@ -2,6 +2,7 @@
 #include "installed_apps.hpp"
 
 #include <shlobj.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 #include <propkey.h>
 #include <wrl/client.h>
@@ -18,7 +19,38 @@ std::array<std::wstring_view, 2> SearchAliases(std::wstring_view name) {
 }
 
 constexpr std::wstring_view searchWhitespace = L" \t\r\n\f\v\u3000";
+
+bool HasUninstallSwitch(const std::wstring& arguments, bool windowsInstaller) {
+    if (arguments.empty()) return false;
+    int count = 0;
+    auto args = CommandLineToArgvW(arguments.c_str(), &count);
+    if (!args) return false;
+    const bool found = std::any_of(args, args + count, [windowsInstaller](const wchar_t* arg) {
+        if (_wcsicmp(arg, L"--uninstall") == 0 || _wcsicmp(arg, L"/uninstall") == 0 || _wcsicmp(arg, L"-uninstall") == 0) return true;
+        return windowsInstaller && (_wcsicmp(arg, L"/x") == 0 || _wcsnicmp(arg, L"/x{", 3) == 0);
+    });
+    LocalFree(args);
+    return found;
 }
+
+bool IsSearchableApplication(const LaunchEntry& entry) {
+    if (entry.target.empty() || entry.destination || IsRecycleBin(entry) || IsShowDesktopEntry(entry)) return false;
+    const auto& path = entry.executable.empty() ? entry.target : entry.executable;
+    const auto filename = PathKey(std::filesystem::path(path).filename().wstring());
+    if (filename == L"uninstall.exe" || filename == L"uninst.exe" || filename == L"unwise.exe") return false;
+    // Inno Setup uses unins000.exe, unins001.exe, etc.
+    if (filename.size() == 12 && filename.starts_with(L"unins") && filename.ends_with(L".exe") &&
+        filename.find_first_not_of(L"0123456789", 5) == 8) return false;
+    if (HasUninstallSwitch(entry.arguments, filename == L"msiexec.exe")) return false;
+
+    auto label = PathKey(entry.label);
+    if (!label.starts_with(L"卸载") && !label.starts_with(L"卸載") && !label.starts_with(L"解除安裝") &&
+        label != L"uninstall" && !label.starts_with(L"uninstall ") && !label.ends_with(L" uninstall")) return true;
+    // A product such as Uninstall Tool can have an action-like name and its own matching executable.
+    std::erase(label, L' ');
+    return filename == label + L".exe";
+}
+} // namespace
 
 std::vector<SearchApplication> BuildSearchIndex(std::vector<LaunchEntry> entries) {
     std::stable_sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
@@ -27,7 +59,7 @@ std::vector<SearchApplication> BuildSearchIndex(std::vector<LaunchEntry> entries
     std::vector<SearchApplication> result;
     result.reserve(entries.size());
     for (auto& entry : entries) {
-        if (entry.target.empty() || entry.destination || IsRecycleBin(entry) || IsShowDesktopEntry(entry)) continue;
+        if (!IsSearchableApplication(entry)) continue;
         const auto& launchPath = entry.executable.empty() ? entry.target : entry.executable;
         std::wstring filename;
         if (!entry.executable.empty() || !entry.shellLaunch) {
@@ -120,6 +152,12 @@ std::vector<LaunchEntry> DiscoverSearchApplications(std::stop_token cancel) {
                         auto desktop = ResolveEntry(desktopTarget);
                         desktop.label = name;
                         if (desktop.appId.empty()) desktop.appId = identity;
+                        if (extension == L".exe") {
+                            PWSTR arguments = nullptr;
+                            if (SUCCEEDED(details->GetString(PKEY_Link_Arguments, &arguments)) && arguments)
+                                desktop.arguments = arguments;
+                            CoTaskMemFree(arguments);
+                        }
                         entry = std::move(desktop);
                     } catch (const std::exception&) { /* Preserve a valid Shell entry. */ }
                 }

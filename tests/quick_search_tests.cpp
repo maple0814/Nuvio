@@ -65,6 +65,16 @@ void Matching() {
     Require(dock::MatchApplications(index, L"code") == dock::MatchApplications(index, L"code"), "stable ranking");
     auto folder = Entry(L"Folder", L"C:\\folder"); folder.destination = true;
     Require(dock::BuildSearchIndex({folder}).empty(), "application catalog excludes files and directories");
+
+    index = dock::BuildSearchIndex({
+        Entry(L"微信", L"Weixin.exe"), Entry(L"微信输入法", L"wetype_update.exe", L"-showsetting"),
+        Entry(L"卸载微信", L"Uninstall.exe"), Entry(L"卸载微信输入法", L"maintenance.exe"),
+        Entry(L"微信维护", L"Unins012.exe"), Entry(L"微信组件", L"msiexec.exe", L"/X{12345678}"),
+        Entry(L"微信设置", L"setup.exe", L"--UNINSTALL"), Entry(L"Uninstall Chat", L"helper.exe"),
+        Entry(L"Uninstall Tool", L"UninstallTool.exe"), Entry(L"Chat guide", L"reader.exe", LR"("C:\Help\uninstall guide.txt")")});
+    Require(labels(L"微信") == std::vector<std::wstring>{L"微信", L"微信输入法"}, "app search omits uninstall launchers");
+    Require(labels(L"uninstall") == std::vector<std::wstring>{L"Uninstall Tool"}, "a standalone uninstall utility stays searchable");
+    Require(labels(L"Chat guide").size() == 1, "a document argument mentioning uninstall remains searchable");
 }
 void ClipboardPanelBenchmark(const std::filesystem::path& directory, const SYSTEMTIME& today, const std::wstring& sample);
 

@@ -21,7 +21,8 @@ struct QuickSearchStrings {
     const wchar_t *title, *description, *enable, *hotkey, *changeHotkey, *recording,
         *invalidHotkey, *conflict, *refresh, *trySearch, *folder, *clearFolder, *folderTitle,
         *layoutHint, *placeholder, *loading, *noMatches, *scanFailed, *disabled, *apps,
-        *filesPlaceholder, *filesNoMatches, *filesUnavailable, *filesLoading, *filesIndexing, *filesTimeout;
+        *filesPlaceholder, *filesNoMatches, *filesUnavailable, *filesLoading, *filesIndexing, *filesTimeout,
+        *allPlaceholder, *allNoMatches, *clearFilter;
     const wchar_t* categories[3];
     const wchar_t *clipboardEnable, *clipboardPlaceholder, *clipboardOff, *clipboardUnavailable,
         *clipboardEmpty, *clipboardNoMatches, *clipboardHint, *clipboardCopyFailed,
@@ -115,9 +116,11 @@ private:
     int GridColumns(int listWidth) const;
     int CellBoundary(int width, int column) const;
 
-    enum class Category { Applications, Files, Clipboard };
+    enum class Category { Applications, Files, Clipboard, All };
     void TogglePanel(bool clipboardOnly);
     void SelectCategory(Category category);
+    bool IncludesApplications() const { return category_ == Category::All || category_ == Category::Applications; }
+    bool IncludesFiles() const { return category_ == Category::All || category_ == Category::Files; }
     bool Grid() const { return horizontal_ && category_ == Category::Applications; }
 
     HWND owner_ = nullptr, window_ = nullptr, edit_ = nullptr, list_ = nullptr, status_ = nullptr;
@@ -131,7 +134,12 @@ private:
     Open open_;
     AppCatalog catalog_;
     std::shared_ptr<const std::vector<SearchApplication>> index_;
-    struct Result { LaunchEntry entry; std::shared_ptr<const ClipboardRecord> clipboard; std::optional<IconImage> thumbnail; };
+    struct Result {
+        LaunchEntry entry;
+        std::shared_ptr<const ClipboardRecord> clipboard;
+        std::optional<IconImage> thumbnail;
+        bool file = false;
+    };
     std::vector<Result> results_;
     std::unique_ptr<ClipboardLogWorker> clipboardHistory_;
     std::filesystem::path clipboardDirectory_;

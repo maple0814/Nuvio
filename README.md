@@ -94,7 +94,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 - **右键 Dock 空白处或托盘 → Quit Nuvio** 退出。应用图标的右键菜单仅保留该项目操作与设置入口；动画演示不再占用菜单。
 - **Automatically hide Dock** 开启自动隐藏；隐藏后将鼠标移到原位置底部的细线即可唤出。
 - **Settings... / 设置...** 打开设置面板：左侧依次是 `Dock`、`Appearance`、`Pinned apps`、`Quick Search`、`Clipboard`、`Behavior`、`Help & about` 七个导航入口；`Appearance / 外观` 将底板样式、背景颜色和界面语言集中在同一页，恢复外观按钮只在此页显示。行为页将显示器、触底跨屏、全屏避让放在同一组，托盘入口单独成组。语言默认 English，可在外观页切换为中文；Dock 右键菜单和面板文案会立即更新，恢复外观不会更改界面语言。
-- **设置 → 快捷搜索 / Settings → Quick Search**。打开「启用快捷搜索」即可使用，默认快捷键为 `Ctrl + Alt + Space`。点击「修改快捷键」后按下新的组合键，或直接按 F4 等功能键。按 Esc 取消录入。F12 为系统保留键，发生冲突时保留原绑定。按快捷键显示或收起搜索框，在应用和文件之间切换时保留搜索词。结果可用上下键选择，按 Enter 或单击执行。在应用分类按 Shift+Enter 请求新实例。Tab / Shift+Tab 在输入框和分类按钮间移动。Esc 或切换到其他应用时收起。搜索框随结果数量调整高度。
+- **设置 → 快捷搜索 / Settings → Quick Search**。打开「启用快捷搜索」即可使用，默认快捷键为 `Ctrl + Alt + Space`。点击「修改快捷键」后按下新的组合键，或直接按 F4 等功能键。按 Esc 取消录入。F12 为系统保留键，发生冲突时保留原绑定。按快捷键显示或收起搜索框。每次打开时默认选中应用图标，再点一次可同时搜索应用和文件。切换筛选时保留搜索词。结果可用上下键选择，按 Enter 或单击执行。在应用分类按 Shift+Enter 请求新实例。Tab / Shift+Tab 在输入框和分类按钮间移动。Esc 或切换到其他应用时收起。搜索框随结果数量调整高度。
 - **设置 → 剪贴板 / Settings → Clipboard** 可单独启用剪贴板历史，默认关闭。首次启用时确认历史目录。MSI 安装版默认选中安装根目录下的 `ClipboardHistory`，便携版从其配置目录开始选择。之后可在设置中切换目录，原有日志留在原位置。
 - **查找剪贴板历史**。按 `Ctrl + Alt + V`（可修改）或点击快捷搜索右侧的剪贴板图标打开独立面板。可组合使用全文关键词、文本或图片类型、今天、最近 7 天和自定义日期范围。结果按复制时间从新到旧排列，每页 50 条。文本可按 `F2` 或右键查看全文。图片行显示缩略图，可按「图片」或尺寸（例如 `1920×1080`）搜索。双击或按 Enter 复制回系统剪贴板。右键支持复制、剪切和删除。
 - **剪贴板日志**。`history.jsonl` 保存文本和时间，`images` 保存原图和缩略图。重启或关闭功能后仍保留已有记录，关闭功能会暂停录制。日志不设条数上限，按需删除以释放空间。文本上限为 32,768 个 UTF-16 代码单元，单张图片解码后上限为 64 MiB。文件及标记为不进入历史的内容会跳过。日志为本地未加密文件，请选择仅自己可访问的目录。
@@ -114,7 +114,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
 托盘图标的选择保存在 `[Dock]` 下的 `ShowTrayIcon=0/1`，缺省为 `1`。使用系统通知区域 API 和本地内嵌图标，不增加后台轮询或常驻 UI 运行库。图标在任务栏主区域还是隐藏图标区由 Windows 的通知区域设置决定。
 
-快捷搜索配置同样位于 `[Dock]`：`QuickSearchEnabled=0/1`（默认 `0`）、`SearchHorizontal=0/1`（默认 `0`，应用列表）、`SearchWidth`（默认 `600`）、`SearchTheme=0/1/2`（默认 `0`，依次为跟随系统、浅色、深色）、`SearchHotkeyModifiers`（Windows 修饰键位掩码，默认 `3` 即 Ctrl+Alt）、`SearchHotkeyKey`（虚拟键码，默认 `32` 即 Space）与 `SearchAppDirectory`（可选应用目录）。应用目录元数据保存在同目录的 `quick-search-v1.cache`，启动时后台读取并校验。剪贴板配置使用 `SearchClipboardEnabled`（默认 `0`）、`ClipboardHistoryDirectory` 及独立的 `ClipboardHotkeyModifiers`、`ClipboardHotkeyKey`（默认 `3` 和 `86`）。从旧版升级的用户需确认历史目录，才能开始写入日志。
+快捷搜索配置同样位于 `[Dock]`：`QuickSearchEnabled=0/1`（默认 `0`）、`SearchHorizontal=0/1`（默认 `0`，应用列表）、`SearchWidth`（默认 `600`）、`SearchTheme=0/1/2`（默认 `0`，依次为跟随系统、浅色、深色）、`SearchHotkeyModifiers`（Windows 修饰键位掩码，默认 `3` 即 Ctrl+Alt）、`SearchHotkeyKey`（虚拟键码，默认 `32` 即 Space）与 `SearchAppDirectory`（可选应用目录）。应用目录元数据保存在同目录的 `quick-search-v2.cache`，启动时后台读取并校验。剪贴板配置使用 `SearchClipboardEnabled`（默认 `0`）、`ClipboardHistoryDirectory` 及独立的 `ClipboardHotkeyModifiers`、`ClipboardHotkeyKey`（默认 `3` 和 `86`）。从旧版升级的用户需确认历史目录，才能开始写入日志。
 
 跨屏行为保存在 `[Dock] FollowMouseMonitor=0/1`，缺省为 `1`。启用时，原有 `Monitor` 设置作为启动及屏幕断开后的回退位置；鼠标触发的临时目的屏幕不写入配置。切换时重新计算目标屏幕的工作区、DPI、图标尺寸和居中位置，不抢应用焦点。通过后台 Raw Input 鼠标通知触发合并的单次位置检查，再用单次边缘停留计时确认；鼠标静止后不持续轮询，也不为每块显示器创建窗口、绘制表面或图标缓存。关闭开关后注销鼠标通知。
 

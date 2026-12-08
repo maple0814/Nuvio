@@ -158,7 +158,7 @@ bool App::ApplyQuickSearch() {
     quickSearch_->SetHorizontalLayout(searchHorizontal_);
     quickSearch_->SetPresentation(searchWidth_, searchTheme_);
     return quickSearch_->Configure(quickSearchEnabled_, searchHotkeyModifiers_, searchHotkeyKey_,
-        configPath_.parent_path() / L"quick-search-v1.cache", pins_, searchAppDirectory_);
+        configPath_.parent_path() / L"quick-search-v2.cache", pins_, searchAppDirectory_);
 }
 
 void App::ApplyClipboard() {
