@@ -21,7 +21,8 @@ npm install --prefix .\out\icon-tools --no-save --package-lock=false --ignore-sc
 node .\scripts\prepare-icons.cjs
 ```
 
-`windock.ico` is the application's own blue-and-white sidebar mark, reused for
-the notification-area icon. It contains native 16, 20, 24, 32, 40, 48 and 64 px
-images. Regenerate it with `node .\scripts\prepare-tray-icon.cjs`; the generator
-uses only Node's built-in modules. Normal C++ builds use the checked-in ICO.
+[`nuvio.svg`](nuvio.svg) is the source for the Nuvio monogram and Dock mark.
+`windock.ico` embeds the mark at 12 native sizes from 16 to 256 px for the
+executable, installer, and notification area. After installing
+the same renderer above, run `node .\scripts\prepare-tray-icon.cjs` to regenerate
+the ICO. Normal C++ builds use the checked-in ICO.
