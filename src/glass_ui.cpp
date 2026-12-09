@@ -207,7 +207,7 @@ void MenuRow(Canvas& canvas, const MenuItem& entry, float width, float height, U
         const bool disabled = entry.disabled || (state & (ODS_DISABLED | ODS_GRAYED));
         const bool selected = !disabled && (state & ODS_SELECTED);
         if (selected) {
-            canvas.Round(D2D1::RectF(4, 1, width - 4, height - 1), 3, Color(settingsTheme::trayMenuSelection));
+            canvas.Round(D2D1::RectF(4, 1, width - 4, height - 1), 5, Color(settingsTheme::trayMenuSelection));
         }
         const auto text = Color(disabled ? settingsTheme::trayMenuMuted :
             selected ? settingsTheme::trayMenuSelectedText : settingsTheme::trayMenuText);
@@ -220,21 +220,23 @@ void MenuRow(Canvas& canvas, const MenuItem& entry, float width, float height, U
         }
         return;
     }
-    const auto text = Color(settingsTheme::highContrast && (state & ODS_SELECTED) ? GetSysColor(COLOR_HIGHLIGHTTEXT) : entry.destructive ? settingsTheme::danger : settingsTheme::text);
+    const bool disabled = entry.disabled || (state & (ODS_DISABLED | ODS_GRAYED));
+    const bool selected = !disabled && (state & ODS_SELECTED);
     if (entry.separator) {
-        canvas.Line(12, height * 0.5f, width - 12, height * 0.5f, Alpha(Color(settingsTheme::muted), 0.18f));
+        canvas.Line(12, height * 0.5f, width - 12, height * 0.5f, Alpha(Color(settingsTheme::muted), 0.22f));
         return;
     }
-    if (entry.disabled) {
-        canvas.Text(entry.label, D2D1::RectF(14, 0, width - 14, height), Color(settingsTheme::muted), Font::Small);
+    if (disabled) {
+        canvas.Text(entry.label, D2D1::RectF(41, 0, width - 30, height), Color(settingsTheme::muted), Font::Body);
         return;
     }
-    if (state & ODS_SELECTED) {
-        const auto fill = entry.destructive ? Alpha(text, 0.10f) : settingsTheme::menuSelection;
-        canvas.Round(D2D1::RectF(5, 2, width - 5, height - 2), 7, fill);
-        canvas.Rim(D2D1::RectF(5.5f, 2.5f, width - 5.5f, height - 2.5f), 7,
-            Alpha(settingsTheme::highlight, 0.42f));
+    if (selected) {
+        const auto fill = entry.destructive ? Alpha(Color(settingsTheme::danger), 0.18f) : settingsTheme::menuSelection;
+        canvas.Round(D2D1::RectF(5, 2, width - 5, height - 2), 6, fill);
     }
+    const auto text = (selected && !entry.destructive && !settingsTheme::highContrast) ?
+        D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) :
+        (entry.destructive ? Color(settingsTheme::danger) : Color(settingsTheme::text));
     DrawSymbol(canvas, entry.symbol, 14, (height - 16) * 0.5f, text);
     canvas.Text(entry.label, D2D1::RectF(41, 0, width - 30, height), text);
     if (entry.checked) {
@@ -298,11 +300,11 @@ void ApplyMenuAppearance(HWND window) {
     ApplyBackdrop(window, !SolidMenu());
     if (!SolidMenu()) return;
     const BOOL dark = !settingsTheme::highContrast;
-    const int corner = 3; // DWMWCP_ROUNDSMALL on Windows 11; ignored on older systems.
-    DwmSetWindowAttribute(window, static_cast<DWMWINDOWATTRIBUTE>(20), &dark, sizeof(dark));
-    DwmSetWindowAttribute(window, static_cast<DWMWINDOWATTRIBUTE>(33), &corner, sizeof(corner));
-    DwmSetWindowAttribute(window, static_cast<DWMWINDOWATTRIBUTE>(34), &settingsTheme::trayMenuBorder, sizeof(COLORREF));
-    DwmSetWindowAttribute(window, static_cast<DWMWINDOWATTRIBUTE>(35), &settingsTheme::trayMenuBackground, sizeof(COLORREF));
+    const auto corner = DWMWCP_ROUND;
+    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &settingsTheme::trayMenuBorder, sizeof(COLORREF));
+    DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &settingsTheme::trayMenuBackground, sizeof(COLORREF));
 }
 
 LRESULT CALLBACK MenuProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR) {
@@ -479,16 +481,25 @@ bool TransparencyEnabled() {
 }
 void ApplyBackdrop(HWND window, bool allowGlass) {
     settingsTheme::RefreshPalette();
-    const int type = allowGlass && material != Material::Solid && TransparencyEnabled() ? 3 : 1;
-    const bool enabled = SUCCEEDED(DwmSetWindowAttribute(window, static_cast<DWMWINDOWATTRIBUTE>(38), &type, sizeof(type))) && type == 3;
-    const MARGINS margins = enabled ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 0, 0};
-    DwmExtendFrameIntoClientArea(window, &margins);
-    const int corner = 2;
-    DwmSetWindowAttribute(window, static_cast<DWMWINDOWATTRIBUTE>(33), &corner, sizeof(corner));
+    bool enabled = false;
+    if (allowGlass && material != Material::Solid && TransparencyEnabled()) {
+        const auto backdrop = DWMSBT_TRANSIENTWINDOW;
+        const MARGINS margins{-1, -1, -1, -1};
+        enabled = SUCCEEDED(DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop))) &&
+            SUCCEEDED(DwmExtendFrameIntoClientArea(window, &margins));
+    }
+    if (!enabled) {
+        const auto backdrop = DWMSBT_NONE;
+        const MARGINS margins{};
+        DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
+        DwmExtendFrameIntoClientArea(window, &margins);
+    }
+    const auto corner = DWMWCP_ROUND;
+    DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
     const BOOL dark = FALSE;
-    DwmSetWindowAttribute(window, static_cast<DWMWINDOWATTRIBUTE>(20), &dark, sizeof(dark));
+    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     const COLORREF caption = allowGlass ? settingsTheme::caption : settingsTheme::panelSidebar;
-    DwmSetWindowAttribute(window, static_cast<DWMWINDOWATTRIBUTE>(35), &caption, sizeof(caption));
+    DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
     if (enabled) SetPropW(window, backdropProperty, reinterpret_cast<HANDLE>(1));
     else RemovePropW(window, backdropProperty);
 }

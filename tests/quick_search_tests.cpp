@@ -78,16 +78,57 @@ void Matching() {
 }
 void ClipboardPanelBenchmark(const std::filesystem::path& directory, const SYSTEMTIME& today, const std::wstring& sample);
 
+struct FixtureDirectory {
+    std::filesystem::path path = std::filesystem::temp_directory_path() / (L"NuvioClipboardTest-" +
+        std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    ~FixtureDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+};
+
+void ClipboardPagination() {
+    using Clock = std::chrono::steady_clock;
+    FixtureDirectory fixture;
+    std::filesystem::create_directories(fixture.path);
+    {
+        std::ofstream history(fixture.path / L"history.jsonl", std::ios::binary);
+        for (int index = 0; index < 10000; ++index) {
+            const auto number = std::to_string(index);
+            history << "{\"id\":\"" << std::string(36 - number.size(), '0') << number << "\",\"time\":" << number
+                << ",\"text\":\"" << std::string(256, 'x') << " needle " << number << "\"}\n";
+        }
+    }
+    dock::ClipboardLog log(fixture.path);
+    Require(log.Open(), "open large pagination fixture");
+    dock::ClipboardFilter filter{L"needle", dock::ClipboardKind::Text};
+    auto begin = Clock::now();
+    Require(log.Search(filter).count == 10000, "initial search matches every record");
+    const auto scan = Clock::now() - begin;
+    begin = Clock::now();
+    for (std::size_t page = 1; page < 200; ++page) {
+        filter.page = page;
+        const auto result = log.Search(filter);
+        Require(result.page == page && result.rows.size() == 50 && result.rows.front().record->time == 9999 - page * 50 &&
+            result.rows.front().preview.find(L"needle") != std::wstring::npos, "cached page preserves order and match context");
+    }
+    const auto paging = Clock::now() - begin;
+    filter.page = SIZE_MAX;
+    const auto last = log.Search(filter);
+    Require(last.page == 199 && log.Remove(last.rows.back().record->id) && log.Search(filter).count == 9999,
+        "deleting invalidates the cached last page");
+    Require(log.Append(12000, L"needle new", {}) && log.Search(filter).count == 10000, "append invalidates cached matches");
+    filter.from = 11999;
+    Require(log.Search(filter).rows.front().record->text == L"needle new", "date filter rebuilds match indices");
+    filter.kind = dock::ClipboardKind::Image;
+    Require(!log.Search(filter).count, "kind filter invalidates cache");
+    std::cout << "Clipboard 10000 texts, first filtered page " << std::chrono::duration<double, std::milli>(scan).count()
+        << " ms, next 199 pages " << std::chrono::duration<double, std::milli>(paging).count() << " ms total (storage only)\n";
+}
+
 void ClipboardMatching() {
     using Clock = std::chrono::steady_clock;
-    struct FixtureDirectory {
-        std::filesystem::path path;
-        ~FixtureDirectory() {
-            std::error_code error;
-            std::filesystem::remove_all(path, error);
-        }
-    } fixture{std::filesystem::temp_directory_path() / (L"NuvioClipboardTest-" + std::to_wstring(GetCurrentProcessId()) +
-        L"-" + std::to_wstring(GetTickCount64()))};
+    FixtureDirectory fixture;
     const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     Require(SUCCEEDED(initialized), "initialize clipboard image storage");
     struct ComScope { ~ComScope() { CoUninitialize(); } } com;
@@ -135,7 +176,7 @@ void ClipboardMatching() {
         const auto page = ready(worker, worker.Search(dock::ClipboardFilter{}), before + std::chrono::seconds(1));
         const auto initial = Clock::now() - before;
         Require(initial < std::chrono::seconds(1) && page.count == fixtureCount && page.rows.size() == dock::clipboardPageSize &&
-            page.rows.front().thumbnail.has_value(), "cold replay plus first mixed page in under one second");
+            page.rows.front().thumbnail, "cold replay plus first mixed page in under one second");
         const auto filteredAt = Clock::now();
         const dock::ClipboardFilter terms{L"  世界\u3000SEARCHABLE\t", dock::ClipboardKind::Text, first, start, 4};
         const auto filtered = ready(worker, worker.Search(terms), filteredAt + std::chrono::seconds(1));
@@ -147,7 +188,7 @@ void ClipboardMatching() {
         const auto images = ready(worker, worker.Search(dock::ClipboardFilter{L"图片 2×1", dock::ClipboardKind::Image, start, tomorrow}),
             imagesAt + std::chrono::seconds(1));
         const auto imageSearch = Clock::now() - imagesAt;
-        Require(imageSearch < std::chrono::seconds(1) && images.count == 25 && images.rows.front().thumbnail.has_value(),
+        Require(imageSearch < std::chrono::seconds(1) && images.count == 25 && images.rows.front().thumbnail,
             "image search and thumbnails complete in under one second");
         std::cout << "Clipboard 500 records (450 multi-line Unicode texts, 50 PNGs): open+first page "
             << std::chrono::duration<double, std::milli>(initial).count() << " ms, text+date+type query "
@@ -448,6 +489,47 @@ void ClipboardImageRoundTrip() {
     Require(fromBitmap && fromBitmap->width == 2 && fromBitmap->height == 2 && fromBitmap->pixels == expected,
         "clipboard also captures apps that publish only CF_BITMAP");
 }
+void ClipboardLargeImage() {
+    using Clock = std::chrono::steady_clock;
+    const ClipboardTestDesktop desktop;
+    if (!desktop.owner) return;
+    FixtureDirectory fixture;
+    dock::ClipboardLogWorker worker(nullptr, fixture.path);
+    dock::ClipboardImage image{3840, 2160, {}};
+    image.pixels.resize(static_cast<std::size_t>(image.width) * image.height * 4, 0x77);
+    image.pixels.front() = 0x90;
+    image.pixels.back() = 0x81;
+    Require(OpenClipboard(desktop.owner) && dock::WriteClipboardImage(image) && CloseClipboard(), "publish 4K test image");
+    const auto start = Clock::now();
+    Require(OpenClipboard(desktop.owner) != FALSE, "open source clipboard");
+    auto source = dock::SnapshotClipboardImage();
+    Require(CloseClipboard() && source.Bytes(), "own 4K clipboard bytes before releasing the clipboard");
+    source.png = {1, 2, 3}; // A broken preferred format must fall back to the DIB.
+    Require(worker.Record({}, std::move(source)) && worker.Record(L"later", {}), "queue image followed by text");
+    const auto queued = Clock::now();
+    const auto revision = worker.Search(dock::ClipboardFilter{});
+    const auto deadline = start + std::chrono::seconds(8);
+    dock::ClipboardLogWorker::Snapshot snapshot;
+    do {
+        snapshot = worker.Read();
+        if (snapshot.revision == revision && snapshot.page.count == 2) break;
+        Sleep(1);
+    } while (Clock::now() < deadline);
+    Require(snapshot.page.count == 2 && snapshot.page.rows.front().record->text == L"later", "text and image persist in capture order");
+    const auto entry = snapshot.page.rows.back().record;
+    worker.Restore(entry, 1);
+    worker.Restore(entry, 2);
+    std::optional<dock::ClipboardLogWorker::RestoreResult> result;
+    while (Clock::now() < deadline && !(result = worker.TakeRestore())) Sleep(1);
+    Require(result && result->token == 2 && result->dib, "only the latest restore is returned");
+    Require(OpenClipboard(desktop.owner) && dock::PublishClipboardDib(std::move(result->dib)) && CloseClipboard(), "publish prepared image");
+    Require(OpenClipboard(desktop.owner) != FALSE, "reopen restored bitmap");
+    auto restored = dock::ReadClipboardImage();
+    Require(CloseClipboard() && restored && restored->width == image.width && restored->height == image.height && restored->pixels == image.pixels,
+        "4K pixels including alpha survive background storage and restore");
+    std::cout << "4K DIB clipboard snapshot and enqueue " << std::chrono::duration<double, std::milli>(queued - start).count() << " ms\n";
+}
+
 void Hotkeys() {
     Require(dock::ValidSearchHotkey(MOD_CONTROL | MOD_ALT, VK_SPACE), "default hotkey");
     Require(dock::ValidSearchHotkey(0, VK_F4), "single F4 hotkey");
@@ -457,12 +539,37 @@ void Hotkeys() {
     Require(!dock::ValidSearchHotkey(MOD_CONTROL, VK_CONTROL), "modifier-only binding rejected");
     Require(!dock::ValidSearchHotkey(0xffff, VK_F4), "invalid modifier bits rejected");
     Require(dock::SearchHotkeyName(MOD_CONTROL | MOD_ALT, VK_SPACE) == L"Ctrl + Alt + Space", "hotkey display");
-    if (RegisterHotKey(nullptr, 0x5750, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F9)) {
-        Require(!RegisterHotKey(nullptr, 0x5751, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F9), "Windows detects hotkey conflict");
-        UnregisterHotKey(nullptr, 0x5750);
-        Require(RegisterHotKey(nullptr, 0x5751, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F9) != FALSE, "released hotkey can be registered");
-        UnregisterHotKey(nullptr, 0x5751);
-    }
+    const HWND owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, nullptr, nullptr);
+    Require(owner != nullptr, "create a message-only hotkey test window");
+    struct WindowScope {
+        HWND window;
+        ~WindowScope() { DestroyWindow(window); }
+    } window{owner};
+    constexpr dock::Hotkey dockKeys{MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_F9};
+    constexpr dock::Hotkey searchKeys{MOD_CONTROL | MOD_ALT | MOD_SHIFT, VK_F10, true};
+    dock::GlobalHotkey dockHotkey(0x5750), searchHotkey(0x5752);
+    Require(dockHotkey.Configure(owner, true, dockKeys) && dockHotkey.ShouldTrigger(100),
+        "hotkeys trigger on one press by default");
+    Require(searchHotkey.Configure(owner, true, searchKeys), "register a distinct search hotkey");
+    Require(!searchHotkey.Configure(owner, true, dockKeys) && searchHotkey.Uses(searchKeys),
+        "a conflicting replacement preserves the existing registration");
+
+    auto dockDoubleTap = dockKeys;
+    dockDoubleTap.doubleTap = true;
+    Require(dockHotkey.Configure(owner, true, dockDoubleTap), "change trigger mode on a registered hotkey");
+    const DWORD interval = GetDoubleClickTime();
+    Require(!dockHotkey.ShouldTrigger(100) && !searchHotkey.ShouldTrigger(100), "first presses wait for a pair");
+    Require(dockHotkey.ShouldTrigger(100 + interval) && searchHotkey.ShouldTrigger(100 + interval),
+        "each shortcut counts its own pair within the system interval");
+    Require(!dockHotkey.ShouldTrigger(101 + interval) && !dockHotkey.ShouldTrigger(102 + 2 * interval),
+        "a completed pair is consumed and a late second press starts another pair");
+    Require(dockHotkey.ShouldTrigger(103 + 2 * interval), "a late press can pair with the next press");
+    Require(!dockHotkey.ShouldTrigger(104 + 2 * interval) && dockHotkey.Configure(owner, true, dockKeys) &&
+        dockHotkey.Configure(owner, true, dockDoubleTap) && !dockHotkey.ShouldTrigger(105 + 2 * interval),
+        "changing the trigger mode clears a pending press");
+    Require(dockHotkey.Configure(owner, false, dockKeys) && !dockHotkey.Registered() &&
+        searchHotkey.Configure(owner, true, dockKeys), "disabling a shortcut releases its registration");
 }
 void Benchmark(std::size_t count) {
     std::vector<dock::LaunchEntry> entries;
@@ -487,7 +594,7 @@ void Benchmark(std::size_t count) {
 }
 int wmain() {
     try {
-        ClipboardImageRoundTrip(); Matching(); ClipboardMatching(); Hotkeys(); Benchmark(500); Benchmark(5000);
+        ClipboardImageRoundTrip(); ClipboardLargeImage(); Matching(); ClipboardMatching(); ClipboardPagination(); Hotkeys(); Benchmark(500); Benchmark(5000);
         std::stop_source stopped; stopped.request_stop();
         Require(dock::DiscoverSearchApplications(stopped.get_token()).empty(), "application discovery honors cancellation");
         std::cout << checks << " quick search checks passed\n";

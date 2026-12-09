@@ -106,6 +106,34 @@ int main() {
         Require(Near(dock::BaseWidth(9, metrics),
             9 * metrics.iconSize + 8 * metrics.gap + 2 * metrics.padding + metrics.separatorWidth),
             "Duplicate divider index is counted once");
+        const float widthWithoutClock = dock::BaseWidth(9, metrics);
+        metrics.clockWidth = 128;
+        const float clockFrameWidth = dock::FrameWidth(9, metrics);
+        Require(Near(dock::BaseWidth(9, metrics), widthWithoutClock + metrics.clockWidth + metrics.gap),
+            "Dock width includes the clock and its gap");
+        for (bool onLeft : {false, true}) {
+            metrics.clockOnLeft = onLeft;
+            for (float hover : {0.0f, 1.0f}) {
+                const auto layout = dock::ComputeLayout(9, metrics, clockFrameWidth, height, clockFrameWidth * 0.5f, hover, 0);
+                Require(Near(layout.clock.right - layout.clock.left, metrics.clockWidth), "Clock keeps its width during magnification");
+                Require(onLeft ? Near(layout.clock.left - layout.shelf.left, metrics.padding)
+                    : Near(layout.shelf.right - layout.clock.right, metrics.padding), "Clock stays on its selected edge");
+                Require(onLeft ? (layout.clock.right < layout.clockSeparatorX && layout.clockSeparatorX < layout.slots.front().bounds.left)
+                    : (layout.slots.back().bounds.right < layout.clockSeparatorX && layout.clockSeparatorX < layout.clock.left),
+                    "Clock separator leaves space between the clock and icons");
+                Require(!dock::HitTest(layout, (layout.clock.left + layout.clock.right) * 0.5f,
+                    (layout.clock.top + layout.clock.bottom) * 0.5f), "Clock has no application hit target");
+            }
+        }
+        const auto clockOnly = dock::ComputeLayout(0, metrics, dock::FrameWidth(0, metrics), height, std::nullopt, 0, 0);
+        Require(Near(clockOnly.clock.left - clockOnly.shelf.left, metrics.padding) &&
+            Near(clockOnly.shelf.right - clockOnly.clock.right, metrics.padding) && clockOnly.clockSeparatorX < 0,
+            "Clock-only shelf has symmetric padding and no separator");
+        auto compactMetrics = metrics;
+        compactMetrics.iconSize = 6;
+        const auto compact = dock::ComputeLayout(9, compactMetrics, dock::FrameWidth(9, compactMetrics),
+            dock::FrameHeight(compactMetrics), std::nullopt, 0, 0);
+        Require(compact.clock.bottom - compact.clock.top >= 46, "Clock keeps room for both rows when icons shrink to fit");
         const float oneStep = dock::Approach(0, 1, 0.1f, 0.065f);
         const float twoSteps = dock::Approach(dock::Approach(0, 1, 0.05f, 0.065f), 1, 0.05f, 0.065f);
         Require(Near(oneStep, twoSteps), "Frame-rate-independent smoothing");

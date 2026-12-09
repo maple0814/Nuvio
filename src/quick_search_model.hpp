@@ -3,6 +3,7 @@
 #include "applications.hpp"
 #include <array>
 #include <memory>
+#include <optional>
 #include <stop_token>
 #include <string_view>
 
@@ -29,4 +30,32 @@ bool ValidClipboardImageSize(UINT width, UINT height);
 std::vector<LaunchEntry> DiscoverSearchApplications(std::stop_token cancel = {});
 bool ValidSearchHotkey(UINT modifiers, UINT key);
 std::wstring SearchHotkeyName(UINT modifiers, UINT key);
+
+struct Hotkey {
+    UINT modifiers, key;
+    bool doubleTap = false;
+    bool SameKeys(const Hotkey& other) const { return modifiers == other.modifiers && key == other.key; }
+};
+
+class GlobalHotkey {
+public:
+    explicit GlobalHotkey(int firstId) : firstId_(firstId), id_(firstId + 1) {}
+    ~GlobalHotkey() { Reset(); }
+    GlobalHotkey(const GlobalHotkey&) = delete;
+    GlobalHotkey& operator=(const GlobalHotkey&) = delete;
+
+    bool Configure(HWND owner, bool enabled, Hotkey shortcut);
+    void Reset();
+    void ClearPress() { firstPress_.reset(); }
+    bool Registered() const { return owner_ != nullptr; }
+    bool Uses(Hotkey shortcut) const { return Registered() && shortcut_.SameKeys(shortcut); }
+    bool Handles(WPARAM id) const { return Registered() && id == static_cast<WPARAM>(id_); }
+    bool ShouldTrigger(DWORD messageTime);
+
+private:
+    int firstId_, id_;
+    HWND owner_ = nullptr;
+    Hotkey shortcut_{};
+    std::optional<DWORD> firstPress_;
+};
 } // namespace dock

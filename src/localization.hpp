@@ -17,6 +17,14 @@ struct UiStrings {
     const wchar_t* systemItemsLabel;
     const wchar_t* showSettingsLabel;
     const wchar_t* showDesktopLabel;
+    const wchar_t* showDockClockLabel;
+    const wchar_t* dockClockPlacementLabel;
+    const wchar_t* dockClockPositions[2];
+    const wchar_t* dockClockWeekdayLabel;
+    const wchar_t* dockClockWeekdayFormats[2];
+    const wchar_t* dockWakeShortcut;
+    const wchar_t* doubleTapShortcut;
+    const wchar_t* shortcutUnavailable;
     const wchar_t* systemSettingsName;
     const wchar_t* showDesktopAction;
     const wchar_t* presetNames[6];
@@ -106,6 +114,9 @@ inline const UiStrings& Texts(Language language) {
         L"Automatically hide Dock",
         L"Automatically hide Windows taskbar", L"Windows restores it when Nuvio closes.",
         L"System items", L"Show Settings", L"Show Desktop",
+        L"Show Dock clock", L"Clock position", {L"Left", L"Right"},
+        L"Weekday format", {L"Mon", L"Monday"},
+        L"Show Dock shortcut", L"Double-press shortcut", L"Shortcut unavailable. Choose another.",
         L"Settings", L"Show Desktop",
         {L"Soft glass", L"Graphite", L"Midnight", L"Ocean", L"Rose", L"Custom color..."},
         {L"English", L"Chinese"}, L"Custom color",
@@ -123,16 +134,17 @@ inline const UiStrings& Texts(Language language) {
         L"Use a Windows shortcut (.lnk) for launch arguments or a custom working folder.\r\n\r\n"
         L"Right-click an item to keep it in or remove it from the Dock.",
         L"Nuvio / Resource usage", L"Nuvio Help",
-        L"Settings > Pinned apps > Add apps lets you scan Start menu shortcuts or a folder you choose, then pin results to the Dock left. You can also drag apps, shortcuts, files, or folders onto the Dock. Use a .lnk shortcut for launch arguments or a working folder.\r\n\r\n"
-        L"Drag a running app into the left section to pin it. Drag pinned icons to reorder; drag out to unpin; Escape cancels. Manage their order in Settings > Pinned apps. Behavior settings let you choose the display and fullscreen behavior.\r\n\r\n"
-        L"Click an icon to open or switch to its app. Hold Shift while clicking, or choose Launch new instance, to request another instance.\r\n\r\n"
-        L"Right-click a running app and choose Close app windows. The app may ask you to save work; Nuvio does not force-terminate the process.\r\n\r\n"
-        L"Settings and Show Desktop stay at the far left, followed by your pinned items, running unpinned apps, and Recycle Bin on the right. Choose which system items to show in the Dock page.\r\n\r\n"
-        L"Show Desktop minimizes application windows. Clicking it again leaves them minimized. File Explorer opens your folders; drag any folder onto the Dock to pin it separately.\r\n\r\n"
-        L"Settings > Behavior > Show tray icon controls Nuvio's notification icon. Click it to open Settings; right-click for the menu and Quit Nuvio. Windows may place it in the hidden-icons area. Hiding it leaves Dock controls available.\r\n\r\n"
-        L"Settings > Appearance > Border opacity adjusts the outline independently: 0% hides it, 100% fully shows it. Drag to preview; release to save. Reset appearance restores the original 76% outline.\r\n\r\n"
-        L"Settings > Behavior > Move Dock to the display at the pointer's bottom edge is enabled by default. Pause at a display's bottom edge to reveal Dock there. The selected display is used at startup or when this option is off. Switching pauses during dragging and menus and respects fullscreen avoidance.\r\n\r\n"
-        L"Keep in Dock pins a running app. Remove from Dock only removes its pin and does not close it. Use Settings to adjust appearance, language, auto-hide behavior, and system items.",
+        L"Dock\r\n"
+        L"Click an icon to open the app or switch windows. Shift-click requests a new instance. Drag apps, shortcuts, files, or folders onto the Dock to pin them. Use Pinned apps > Add apps to scan for apps. Drag pinned icons to reorder or drag them out to unpin.\r\n"
+        L"Right-click the Dock background or tray icon to open Settings or quit Nuvio. If the Dock is hidden, move the pointer to the bottom edge to reveal it.\r\n\r\n"
+        L"Quick Search\r\n"
+        L"Enable Quick Search in Settings, then press Ctrl + Alt + Space. Type to find apps and files together. Click an icon to filter, or click it again to show both. Use the arrow keys and Enter to open a result.\r\n"
+        L"For file search, open Settings > Quick Search > Download Everything. Choose an installer or portable version from the official site, then launch Everything and wait for its index to finish.\r\n\r\n"
+        L"Clipboard history\r\n"
+        L"Enable history in Clipboard settings and choose a folder. Copy text or images, then press Ctrl + Alt + V or click the Clipboard icon in Quick Search. Both shortcuts can be changed in Settings.\r\n"
+        L"Search by keyword and filter by type or date. Double-click or press Enter to copy. Select a text record and press F2 to read it in full. Right-click to copy, cut, or delete a record. Turning history off pauses recording and keeps saved entries.\r\n\r\n"
+        L"Updates\r\n"
+        L"Nuvio checks on startup. Use Help & about > Check for updates to check manually. With a per-user installation, quit and reopen Nuvio once the update has downloaded. For the portable edition, quit and replace the EXE with the new download.",
         L"Cannot open:",
         L"Private working set: ", L"Total working set: ", L"Private commit: ", L"Handles: ",
         L"Running dots indicate eligible windows, not all background processes.",
@@ -169,6 +181,9 @@ inline const UiStrings& Texts(Language language) {
         L"自动隐藏 Dock",
         L"自动隐藏 Windows 任务栏", L"退出 Nuvio 后会恢复原来的任务栏状态。",
         L"系统入口", L"显示系统设置", L"显示回到桌面",
+        L"显示 Dock 时钟", L"时钟位置", {L"左侧", L"右侧"},
+        L"星期格式", {L"周一", L"星期一"},
+        L"唤起 Dock 快捷键", L"双击快捷键唤起", L"快捷键不可用，请更换一个。",
         L"系统设置", L"回到桌面",
         {L"浅色玻璃", L"石墨灰", L"午夜黑", L"海洋蓝", L"玫瑰色", L"自定义颜色..."},
         {L"English", L"中文"}, L"自定义颜色",
@@ -186,16 +201,17 @@ inline const UiStrings& Texts(Language language) {
         L"如需启动参数或指定工作目录，请使用 Windows 快捷方式（.lnk）。\r\n\r\n"
         L"右键点击 Dock 项目可固定或移除它。",
         L"Nuvio / 资源占用", L"Nuvio 操作帮助",
-        L"在“设置 > 固定应用 > 添加应用”中选择扫描开始菜单或自定义目录，选中结果即可固定到 Dock 左侧。也可直接拖入应用、快捷方式、文件或文件夹；启动参数与工作目录可通过 .lnk 快捷方式指定。\r\n\r\n"
-        L"将中间的运行应用拖到左侧可固定，已有固定图标可拖动排序、拖离取消固定，按 Esc 取消。也可在设置的“固定应用”页管理顺序。行为页可选择显示器和全屏避让。\r\n\r\n"
-        L"单击图标可打开应用或切换到已有窗口。按住 Shift 单击，或选择“启动新实例”，可请求应用再启动一个实例。\r\n\r\n"
-        L"右键点击正在运行的应用并选择“关闭应用窗口”。应用可能提示保存工作；Nuvio 不会强制结束进程。\r\n\r\n"
-        L"系统设置和回到桌面固定在最左侧，后面依次是你固定的项目、中间未固定的运行应用，以及最右侧的回收站。两个系统入口都可以在 Dock 页面中单独显示或隐藏。\r\n\r\n"
-        L"点击“回到桌面”会最小化应用窗口，再次点击仍保持最小化。File Explorer 用于浏览文件夹，也可将任意文件夹拖入 Dock 单独固定。\r\n\r\n"
-        L"在设置的“行为”页可切换“显示托盘图标”。单击 Nuvio 托盘图标打开设置，右键可打开菜单并退出。Windows 可能将图标放入任务栏的隐藏图标区域；关闭托盘图标后仍可通过 Dock 操作。\r\n\r\n"
-        L"在设置的“外观”页可单独调整“边框不透明度”：0% 隐藏边框，100% 完全显示。拖动时即时预览，松开后保存；恢复外观默认值会将边框恢复为原来的 76%。\r\n\r\n"
-        L"设置的“行为”页默认开启“触底切换到鼠标所在屏幕”。鼠标在任一屏幕底边短暂停留，Dock 就会移到该屏幕并显示；上方选择的显示器用于启动定位，关闭此开关后恢复固定显示。拖动或打开菜单时暂停切换，并遵循全屏避让设置。\r\n\r\n"
-        L"“固定到 Dock”可保留运行中的应用图标；“从 Dock 移除”只取消固定，不会关闭应用。外观、语言、自动隐藏和系统入口都可在“设置”中调整。",
+        L"Dock\r\n"
+        L"单击图标打开应用或切换窗口，按住 Shift 单击可请求新实例。将应用、快捷方式、文件或文件夹拖入 Dock 即可固定，也可在「固定应用 → 添加应用」中扫描。拖动固定图标可排序，拖离 Dock 可取消固定。\r\n"
+        L"右键点击 Dock 空白处或托盘图标，可打开设置或退出 Nuvio。Dock 隐藏时，将鼠标移到屏幕底边即可唤出。\r\n\r\n"
+        L"快捷搜索\r\n"
+        L"在设置中启用快捷搜索，按 Ctrl + Alt + Space 唤出。输入关键词可同时查找应用和文件。点击右侧图标筛选，再点一次恢复全部结果。用方向键选中结果，按 Enter 打开。\r\n"
+        L"要搜索文件，请在「设置 → 快捷搜索」中点击「下载 Everything」，从官网下载安装版或便携版。启动 Everything 后，等待索引完成。\r\n\r\n"
+        L"剪贴板历史\r\n"
+        L"在剪贴板设置中启用历史并选择目录。复制文本或图片后，按 Ctrl + Alt + V 或点击快捷搜索中的剪贴板图标打开历史。两个快捷键都可在各自的设置页修改。\r\n"
+        L"输入关键词搜索，或按类型和日期筛选。双击记录或按 Enter 复制。选中文本记录后按 F2 查看全文，右键可复制、剪切或删除记录。关闭功能会暂停录制并保留已有记录。\r\n\r\n"
+        L"检查更新\r\n"
+        L"Nuvio 启动时自动检查更新，也可在「帮助与关于 → 检查更新」手动检查。当前用户安装版下载更新后，退出并重新打开 Nuvio 即可应用。便携版下载新版后，退出并替换 EXE。",
         L"无法打开：",
         L"私有工作集：", L"总工作集：", L"私有提交量：", L"句柄：",
         L"运行标记表示可切换的窗口，不代表所有后台进程。",

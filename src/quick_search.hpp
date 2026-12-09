@@ -20,7 +20,7 @@ enum class SearchTheme { System, Light, Dark };
 struct QuickSearchStrings {
     const wchar_t *title, *description, *enable, *hotkey, *changeHotkey, *recording,
         *invalidHotkey, *conflict, *refresh, *trySearch, *folder, *clearFolder, *folderTitle,
-        *layoutHint, *placeholder, *loading, *noMatches, *scanFailed, *disabled, *apps,
+        *layoutHint, *fileSearchHint, *downloadEverything, *placeholder, *loading, *noMatches, *scanFailed, *disabled, *apps,
         *filesPlaceholder, *filesNoMatches, *filesUnavailable, *filesLoading, *filesIndexing, *filesTimeout,
         *allPlaceholder, *allNoMatches, *clearFilter;
     const wchar_t* categories[3];
@@ -46,13 +46,14 @@ public:
     using Open = std::function<bool(const LaunchEntry&, bool, DWORD&)>;
     QuickSearch(HWND owner, Open open);
     ~QuickSearch();
-    bool Configure(bool enabled, UINT modifiers, UINT key, const std::filesystem::path& cache,
+    bool Configure(bool enabled, Hotkey shortcut, const std::filesystem::path& cache,
         const std::vector<LaunchEntry>& extra, const std::filesystem::path& directory);
     void SetLanguage(Language language);
     void SetClipboardHistory(bool enabled, const std::filesystem::path& directory = {});
-    bool ConfigureClipboardHotkey(UINT modifiers, UINT key);
+    bool ConfigureClipboardHotkey(Hotkey shortcut);
+    void ClearHotkeyPresses() { searchHotkey_.ClearPress(); clipboardHotkey_.ClearPress(); }
     bool ClipboardListening() const { return clipboardListening_; }
-    bool ClipboardHotkeyAvailable() const { return clipboardRegistered_; }
+    bool ClipboardHotkeyAvailable() const { return clipboardHotkey_.Registered(); }
     const wchar_t* ClipboardProblem() const;
     void SetHorizontalLayout(bool horizontal);
     void SetPresentation(int width, SearchTheme theme);
@@ -63,17 +64,21 @@ public:
     void Hide();
     void Refresh(const std::vector<LaunchEntry>& extra);
     void UpdateSources(const std::vector<LaunchEntry>& extra);
-    bool Available() const { return registered_; }
+    bool Available() const { return searchHotkey_.Registered(); }
     std::size_t ApplicationCount() const { return index_ ? index_->size() : 0; }
 private:
     enum class ClipboardAction { Cut = 1, Copy, Delete, View };
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK EditProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    static LRESULT CALLBACK ListProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data);
+    static LRESULT CALLBACK ScrollbarProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data);
     LRESULT Message(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     void CreateControls();
     void UpdateHeader();
     void CaptureClipboard();
     void ApplyClipboardAction(ClipboardAction action, std::shared_ptr<const ClipboardRecord> entry, bool close = false);
+    void FinishClipboardAction(ClipboardAction action, const ClipboardRecord& entry, bool close, bool copied);
+    void CompleteImageRestore();
     void ShowClipboardMenu(POINT point);
     void CreateClipboardControls();
     void UpdateClipboardLabels();
@@ -92,6 +97,8 @@ private:
     bool PaintSmoothEdges(const RECT& client);
     void UpdateResults(bool preserve = false);
     void PopulateList();
+    void ShowGridTip(std::size_t index);
+    void ClearGridTip();
     std::size_t SelectedResult() const;
     std::size_t ResultAtPoint(POINT point) const;
     void SelectResult(std::size_t index);
@@ -100,6 +107,8 @@ private:
     void CancelFileSearch();
     void ResizeToResults();
     void OpenSelection(bool newInstance);
+    void LayoutScrollbar(int listWidth, int top);
+    void PaintScrollbar(const glass::ControlPaint& item);
     void PaintResults(const DRAWITEMSTRUCT& item);
     void PaintCategory(const DRAWITEMSTRUCT& item);
     void PaintClipboardControl(const glass::ControlPaint& item);
@@ -124,6 +133,11 @@ private:
     bool Grid() const { return horizontal_ && category_ == Category::Applications; }
 
     HWND owner_ = nullptr, window_ = nullptr, edit_ = nullptr, list_ = nullptr, status_ = nullptr;
+    HWND scrollbar_ = nullptr;
+    bool scrollHovered_ = false;
+    int scrollGrab_ = -1;
+    std::optional<std::size_t> hoverCell_, tipCell_;
+    std::wstring gridTipText_;
     HWND tooltip_ = nullptr, edgeWindow_ = nullptr;
     std::array<HWND, 3> categories_{};
     HFONT inputFont_ = nullptr, bodyFont_ = nullptr;
@@ -149,14 +163,20 @@ private:
     HWND clipboardPrevious_ = nullptr, clipboardNext_ = nullptr, clipboardPageLabel_ = nullptr, clipboardPreview_ = nullptr;
     std::uint64_t clipboardRevision_ = 0;
     std::size_t clipboardPage_ = 0, clipboardCount_ = 0;
+    std::uint64_t restoreToken_ = 0;
+    struct RestoreAction {
+        std::shared_ptr<const ClipboardRecord> entry;
+        ClipboardAction action;
+        DWORD sequence;
+        bool close;
+    };
+    std::optional<RestoreAction> restoreAction_;
     DWORD clipboardSequence_ = 0;
     bool clipboardPending_ = false, clipboardInvalidDates_ = false, clipboardQueueFull_ = false, clipboardPreviewVisible_ = false;
     bool clipboardRequested_ = false, clipboardListening_ = false, clipboardOnly_ = false;
-    UINT clipboardModifiers_ = MOD_CONTROL | MOD_ALT, clipboardKey_ = 'V';
-    int clipboardHotkeyId_ = 0x5747;
-    bool clipboardRegistered_ = false;
+    GlobalHotkey clipboardHotkey_{0x5747};
     int clipboardAttempts_ = 0;
-    Category category_ = Category::Applications;
+    Category category_ = Category::All;
     EverythingProvider fileSearch_;
     std::uint64_t fileGeneration_ = 0;
     FileSearchStatus fileStatus_ = FileSearchStatus::Idle;
@@ -172,9 +192,8 @@ private:
     std::filesystem::path cache_, directory_;
     std::chrono::steady_clock::time_point lastRefresh_{};
     Language language_ = Language::English;
-    UINT modifiers_ = MOD_CONTROL | MOD_ALT, key_ = VK_SPACE;
-    int hotkeyId_ = 0x5744;
-    bool registered_ = false, failed_ = false, composing_ = false, opening_ = false;
+    GlobalHotkey searchHotkey_{0x5744};
+    bool failed_ = false, composing_ = false, opening_ = false;
     std::wstring error_;
 };
 } // namespace dock

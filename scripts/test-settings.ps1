@@ -203,8 +203,17 @@ function Assert-PanelLayout($panel, [string]$stage) {
     [void][WinDockSettingsProbe]::GetClientRect($panel, [ref]$client)
     [void][WinDockSettingsProbe]::GetWindowRect($panel, [ref]$window)
     $scale = [WinDockSettingsProbe]::GetDpiForWindow($panel) / 96.0
-    Assert ([Math]::Abs($client.Right / $scale - 680) -le 1 -and [Math]::Abs($client.Bottom / $scale - 460) -le 1) "$stage panel is not the compact 680 x 460 DIP layout."
+    $captionHeight = 48
+    Assert ([Math]::Abs($client.Right / $scale - 752) -le 1 -and [Math]::Abs($client.Bottom / $scale - 520) -le 1) "$stage panel does not have the default 752 x 520 DIP layout."
     $frame = (($window.Right - $window.Left) - $client.Right) / 2
+    $frameTop = (($window.Bottom - $window.Top) - $client.Bottom) - $frame
+    $close = [WinDockSettingsProbe]::GetDlgItem($panel, 2)
+    $closeBounds = [WinDockSettingsProbe+Rect]::new()
+    Assert ([WinDockSettingsProbe]::IsWindowVisible($close) -and [WinDockSettingsProbe]::GetWindowRect($close, [ref]$closeBounds)) "$stage close button is missing."
+    $captionTop = $window.Top + $frameTop
+    $closeInset = ($window.Right - $frame - $closeBounds.Right) / $scale
+    Assert ($closeBounds.Top -gt $captionTop -and $closeBounds.Bottom -lt $captionTop + $captionHeight * $scale -and
+        [Math]::Abs($closeInset - 10) -le 1) "$stage close button is outside the upper-right title bar."
     $contentRight = $window.Right - $frame - 24 * $scale
     $title = [WinDockSettingsProbe+Rect]::new()
     $footer = [WinDockSettingsProbe+Rect]::new()
@@ -224,10 +233,10 @@ function Assert-PanelLayout($panel, [string]$stage) {
     foreach ($id in [WinDockSettingsProbe]::VisibleControls($panel)) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
-        $toggles = @(213,245,248,250,265,280,300,330,353)
-        $captions = @(200,201,204,205,206,207,208,215,216,219,234,241,242,252,253,254,271,272,273,310,311,312,314,316,318,332,334,336,337,338,339,343,344,345,346,349,350,351,352,354,356,357) + $toggles
+        $toggles = @(213,245,248,250,265,280,300,330,353,371,381,383,384)
+        $captions = @(200,201,204,205,206,207,208,215,216,219,234,241,242,252,253,254,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385) + $toggles
         if ($id -in $captions) {
-            $inset = if ($id -ge 200 -and $id -le 208) { 46 } elseif ($id -in $toggles) { 48 } elseif ($id -in @(234,312)) { 0 } else { 2 }
+            $inset = if ($id -ge 200 -and $id -le 208) { 46 } elseif ($id -in $toggles) { 53 } elseif ($id -eq 219) { 32 } elseif ($id -in @(234,312)) { 0 } else { 2 }
             $captionWidth = [WinDockSettingsProbe]::CaptionWidth([WinDockSettingsProbe]::GetDlgItem($panel,$id))
             Assert ($captionWidth -le $bounds.Right - $bounds.Left - $inset * $scale) "$stage caption $id is clipped in the compact layout."
         }
@@ -249,6 +258,22 @@ function Assert-PanelLayout($panel, [string]$stage) {
         Assert ([Math]::Floor($listClient.Bottom / $rowHeight) -ge 5) "$stage app list shows fewer than five full rows."
     }
 }
+function Assert-ShortcutControls($panel, [int]$page, [string]$language) {
+    $ids = switch ($page) {
+        5 { @(378,379,380,381) }
+        7 { @(332,333,334,383) }
+        8 { @(354,355,356,384) }
+        default { return }
+    }
+    foreach ($id in $ids) {
+        Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,$id))) "Shortcut control $id is missing from page $page."
+    }
+    $toggle = [WinDockSettingsProbe]::GetDlgItem($panel,$ids[-1])
+    $label = [Text.StringBuilder]::new(128)
+    [void][WinDockSettingsProbe]::GetWindowText($toggle,$label,$label.Capacity)
+    $expected = if ($language -eq 'zh') { '双击快捷键唤起' } else { 'Double-press shortcut' }
+    Assert ($label.ToString() -eq $expected) "Shortcut mode text on page $page does not match the interface language."
+}
 function Assert-CombinedAppearance($panel) {
     foreach ($id in @(211,290,212,252,253,254,214,219,215,216)) {
         Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,$id))) "Combined Appearance page is missing control $id."
@@ -264,11 +289,11 @@ function Assert-SolidPanel($panel, [int]$mode) {
         [void][WinDockSettingsProbe]::GetClientRect($panel, [ref]$client)
         $side = ($image.Width - $client.Right) / 2
         $top = $image.Height - $client.Bottom - $side
-        foreach ($point in @(@(161,84),@(161,416),@(670,84),@(670,416),@(4,70),@(4,416))) {
+        foreach ($point in @(@(192,84),@(192,416),@(742,84),@(742,416),@(4,70),@(4,416))) {
             $x = [int]($side + $point[0] * $dpi / 96)
-            $y = [int]($top + $point[1] * $dpi / 96)
+            $y = [int]($top + ($point[1] + 48) * $dpi / 96)
             $color = $image.GetPixel($x,$y).ToArgb() -band 0xffffff
-            $expected = if ($point[0] -eq 4) { 0xf6f7f9 } else { 0xffffff }
+            $expected = if ([Windows.Forms.SystemInformation]::HighContrast) { [Drawing.SystemColors]::Window.ToArgb() -band 0xffffff } elseif ($point[0] -eq 4) { 0x1d2839 } else { 0xf5f7fa }
             Assert ($color -eq $expected) "Dock material $mode changed the solid panel surface at $($point[0]),$($point[1])."
         }
     } finally { $image.Dispose() }
@@ -573,7 +598,7 @@ function Test-HelpPage($panel,[string]$language) {
         Assert ($dialog -ne [IntPtr]::Zero) 'Help or resource dialog did not open.'
         $title = [Text.StringBuilder]::new(256)
         [void][WinDockSettingsProbe]::GetWindowText($dialog,$title,$title.Capacity)
-        $expected = if ($id -eq 318) { if ($language -eq 'zh') { 'WinDock 操作帮助' } else { 'WinDock Help' } } else { if ($language -eq 'zh') { 'WinDock / 资源占用' } else { 'WinDock / Resource usage' } }
+        $expected = if ($id -eq 318) { if ($language -eq 'zh') { 'Nuvio 操作帮助' } else { 'Nuvio Help' } } else { if ($language -eq 'zh') { 'Nuvio / 资源占用' } else { 'Nuvio / Resource usage' } }
         Assert ($title.ToString() -eq $expected) 'Help or resource dialog is not localized.'
         $bitmap = Join-Path $outputFolder "help-$language-$id.bmp"
         [WinDockSettingsProbe]::Capture($dialog,$bitmap)
@@ -660,6 +685,9 @@ foreach ($entry in @(@('IconSize',54), @('Opacity',80), @('BorderOpacity',76), @
 $saved.Material = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'Material', 1, $config)
 $saved.AvoidFullscreen = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'AvoidFullscreen', 1, $config)
 $saved.ShowTrayIcon = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'ShowTrayIcon', 1, $config)
+$saved.ShowDockClock = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'ShowDockClock', 0, $config)
+$saved.DockClockOnLeft = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'DockClockOnLeft', 0, $config)
+$saved.DockClockFullWeekday = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'DockClockFullWeekday', 0, $config)
 $saved.FollowMouseMonitor = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'FollowMouseMonitor', 1, $config)
 $saved.Monitor = [WinDockSettingsProbe]::ReadIni($config, 'Dock', 'Monitor')
 $saved.Language = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'Language', 0, $config)
@@ -692,6 +720,14 @@ try {
     Assert ($windowTitle.ToString() -eq $expectedTitle) 'The saved language was not applied when opening settings.'
     Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel, 210))) 'Default Dock page is missing.'
     Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel, 245))) 'Windows taskbar auto-hide control is missing.'
+    foreach ($id in @(371,372,373,374,375,376,377)) {
+        Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,$id))) "Dock clock control $id is missing."
+    }
+    Assert ((Send ([WinDockSettingsProbe]::GetDlgItem($panel,371)) 0x00f0).ToInt64() -eq $saved.ShowDockClock) 'Dock clock toggle does not reflect its saved preference.'
+    $clockLabel = [Text.StringBuilder]::new(128)
+    [void][WinDockSettingsProbe]::GetWindowText([WinDockSettingsProbe]::GetDlgItem($panel,371),$clockLabel,$clockLabel.Capacity)
+    $expectedClockLabel = if ($saved.Language -eq 1) { '显示 Dock 时钟' } else { 'Show Dock clock' }
+    Assert ($clockLabel.ToString() -eq $expectedClockLabel) 'Dock clock label does not match the interface language.'
     Assert ([WinDockSettingsProbe]::GetDlgItem($panel, 249) -eq [IntPtr]::Zero) 'The removed Downloads toggle is still present.'
     foreach ($id in @(248,250)) {
         $control = [WinDockSettingsProbe]::GetDlgItem($panel, $id)
@@ -776,6 +812,14 @@ try {
     foreach ($page in @(0,1,6,7,8,5,4)) {
         Click $panel (200 + $page)
         Assert-PanelLayout $panel "Chinese page $page"
+        Assert-ShortcutControls $panel $page 'zh'
+        if ($page -eq 0) {
+            foreach ($entry in @(@(375,'星期格式'), @(376,'周一'), @(377,'星期一'))) {
+                $weekdayLabel = [Text.StringBuilder]::new(128)
+                [void][WinDockSettingsProbe]::GetWindowText([WinDockSettingsProbe]::GetDlgItem($panel,$entry[0]),$weekdayLabel,$weekdayLabel.Capacity)
+                Assert ($weekdayLabel.ToString() -eq $entry[1]) "Chinese clock control $($entry[0]) has the wrong label."
+            }
+        }
         if ($page -eq 1) { Assert-BorderControl $panel 'zh'; Assert-CombinedAppearance $panel }
         if ($page -eq 6) { Assert-ListIcons $panel 'pinned-zh' }
         $pageTitle.Clear() | Out-Null
@@ -805,6 +849,7 @@ try {
     foreach ($page in @(0,1,6,7,8,5,4)) {
         Click $panel (200 + $page)
         Assert-PanelLayout $panel "English page $page"
+        Assert-ShortcutControls $panel $page 'en'
         if ($page -eq 1) { Assert-BorderControl $panel 'en'; Assert-CombinedAppearance $panel }
         if ($page -eq 6) { Assert-ListIcons $panel 'pinned-en' }
         $bmp = Join-Path $outputFolder "settings-page-en-$page.bmp"
@@ -862,6 +907,27 @@ try {
     }
     Set-Check $panel 300 ([bool]$saved.FollowMouseMonitor)
     Click $panel 200
+    Set-Check $panel 371 $true
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','ShowDockClock',-1,$config) -eq 1) 'Enabling the Dock clock did not save.'
+    Click $panel 373
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','DockClockOnLeft',-1,$config) -eq 1) 'Left clock position did not save.'
+    Click $panel 374
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','DockClockOnLeft',-1,$config) -eq 0) 'Right clock position did not save.'
+    Click $panel 377
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','DockClockFullWeekday',-1,$config) -eq 1) 'Full weekday format did not save.'
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','ShowDockClock',-1,$config) -eq 1 -and
+        [WinDockSettingsProbe]::GetPrivateProfileInt('Dock','DockClockOnLeft',-1,$config) -eq 0) 'Changing the weekday format also changed another clock preference.'
+    Set-Check $panel 371 $false
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','ShowDockClock',-1,$config) -eq 0) 'Disabling the Dock clock did not save.'
+    Click $panel 373
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','DockClockOnLeft',-1,$config) -eq 1) 'Clock position did not save while disabled.'
+    Click $panel 376
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','DockClockFullWeekday',-1,$config) -eq 0) 'Short weekday format did not save while the clock was disabled.'
+    Set-Check $panel 371 ([bool]$saved.ShowDockClock)
+    Click $panel $(if ($saved.DockClockOnLeft) { 373 } else { 374 })
+    Click $panel $(if ($saved.DockClockFullWeekday) { 377 } else { 376 })
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','ShowDockClock',-1,$config) -eq $saved.ShowDockClock) 'Dock clock preference did not return to its original value.'
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','DockClockOnLeft',-1,$config) -eq $saved.DockClockOnLeft) 'Clock position did not return to its original value.'
     Track $panel 210 60 5
     Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','IconSize',54,$config) -eq $saved.IconSize) 'Dragging wrote settings before release.'
     Track $panel 210 60
@@ -947,7 +1013,8 @@ try {
     Start-Sleep -Milliseconds 100
     Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','BackgroundColor',0,$config) -eq $saved.BackgroundColor) 'Canceling color dialog changed the color.'
     $samples.Add((Memory 'controls_exercised'))
-    [void](Send $panel 0x0010)
+    Click $panel 2
+    Wait-DockTestState { [WinDockSettingsProbe]::Find($process.Id, 'WinDock.Settings') -eq [IntPtr]::Zero } 'The title bar button did not close settings.'
     $panel = [IntPtr]::Zero
     foreach ($batch in 1..3) {
         foreach ($iteration in 1..10) {
@@ -993,6 +1060,9 @@ try {
         Click $panel 200
         Track $panel 210 $saved.IconSize
         foreach ($id in $savedSystemItems.Keys) { Set-Check $panel $id $savedSystemItems[$id] }
+        Set-Check $panel 371 ([bool]$saved.ShowDockClock)
+        Click $panel $(if ($saved.DockClockOnLeft) { 373 } else { 374 })
+        Click $panel $(if ($saved.DockClockFullWeekday) { 377 } else { 376 })
         foreach ($entry in @(@(213, $saved.AutoHide), @(245, $saved.HideWindowsTaskbar))) {
             $check = [WinDockSettingsProbe]::GetDlgItem($panel, $entry[0])
             if ((Send $check 0x00f0).ToInt64() -ne $entry[1]) {

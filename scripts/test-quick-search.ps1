@@ -1,5 +1,5 @@
 ﻿param([string]$Report = '', [switch]$IndexedFixture, [switch]$ClipboardFixture, [switch]$ClipboardOnly,
-    [ValidateSet('release','debug')][string]$Preset = 'release')
+    [ValidateSet('release','debug')][string]$Preset = 'release', [switch]$HotkeysOnly)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -52,6 +52,7 @@ public static class QuickSearchProbe {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr window, int id);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr window, string name);
@@ -124,6 +125,15 @@ public static class QuickSearchProbe {
         IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try { Rect rect; GetWindowRect(window, out rect); return (rect.Right-rect.Left)*96.0/GetDpiForWindow(window); }
         finally { if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous); }
+    }
+    public static Rect ChildBounds(IntPtr parent, IntPtr child) {
+        IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            Rect outer, inner;
+            if (!GetWindowRect(parent, out outer) || !GetWindowRect(child, out inner)) throw new Exception("Cannot get child bounds");
+            return new Rect { Left=inner.Left-outer.Left, Top=inner.Top-outer.Top,
+                Right=inner.Right-outer.Left, Bottom=inner.Bottom-outer.Top };
+        } finally { if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous); }
     }
     public static bool HasFloatingSearchShape(IntPtr window) {
         IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -199,7 +209,7 @@ function Capture-SearchTheme($window, [string]$name, [bool]$dark) {
         [QuickSearchProbe]::Capture($window, $path)
         $image = [Drawing.Bitmap]::new($path)
         try {
-            $pixel = $image.GetPixel([int]($image.Width * 0.44), [int](24 * [QuickSearchProbe]::GetDpiForWindow($window) / 96.0))
+            $pixel = $image.GetPixel([int]($image.Width * 0.44), [int](8 * [QuickSearchProbe]::GetDpiForWindow($window) / 96.0))
             $matches = if ($dark) { $pixel.R -lt 100 } else { $pixel.R -gt 225 }
         } finally { $image.Dispose() }
         if ($matches) { break }
@@ -273,6 +283,140 @@ function Stop-Dock {
         if (!$process.WaitForExit(5000)) { throw 'Test instance did not exit cleanly.' }
     }
 }
+function Test-GlobalHotkeys {
+    $dockKeys = @(0x11,0x12,0x44)
+    $searchKeys = @(0x11,0x12,0x20)
+    $clipboardKeys = @(0x11,0x12,0x56)
+    foreach ($key in @('AutoHide','QuickSearchEnabled','SearchClipboardEnabled')) {
+        [void][QuickSearchProbe]::WritePrivateProfileString('Dock',$key,'1',$config)
+    }
+    foreach ($key in @('AvoidFullscreen','FollowMouseMonitor')) {
+        [void][QuickSearchProbe]::WritePrivateProfileString('Dock',$key,'0',$config)
+    }
+    Start-Dock
+    Wait-DockTestState { ((Send $main 0x8031).ToInt32() -band 32) -ne 0 } 'Dock did not auto-hide.'
+    [QuickSearchProbe]::Keys($dockKeys)
+    Wait-DockTestState { ((Send $main 0x8031).ToInt32() -band 48) -eq 0 } 'The default Dock shortcut did not reveal the Dock.'
+    Assert $true 'Ctrl + Alt + D reveals the Dock with a single press by default'
+    [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+    $panel = Wait-Window 'WinDock.Settings'
+    foreach ($entry in @(@(205,381,'DockHotkeyDoubleTap'),@(207,383,'SearchHotkeyDoubleTap'),@(208,384,'ClipboardHotkeyDoubleTap'))) {
+        Click $panel $entry[0]
+        $toggle = [QuickSearchProbe]::GetDlgItem($panel,$entry[1])
+        Assert ($toggle -ne [IntPtr]::Zero -and (Send $toggle 0x00f0).ToInt32() -eq 0) "$($entry[2]) defaults to single press"
+        Click $panel $entry[1]
+        Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock',$entry[2],0,$config) -eq 1) "$($entry[2]) saves immediately"
+    }
+    Click $panel 207
+    Click $panel 334
+    [QuickSearchProbe]::Keys($dockKeys)
+    Wait-DockTestState { [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,243)) -match '占用' } 'Search did not report a conflict with the Dock shortcut.'
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchHotkeyKey',0,$config) -eq 32) 'A shortcut conflict preserves the search binding'
+    Click $panel 205
+    $dockKeys = @(0x11,0x12,0x10,0x79)
+    Click $panel 380
+    [QuickSearchProbe]::Keys($dockKeys)
+    Wait-DockTestState { [QuickSearchProbe]::GetPrivateProfileInt('Dock','DockHotkeyKey',0,$config) -eq 0x79 } 'The custom Dock shortcut was not saved.'
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','DockHotkeyModifiers',0,$config) -eq 7 -and
+        [QuickSearchProbe]::GetPrivateProfileInt('Dock','DockHotkeyDoubleTap',0,$config) -eq 1) 'Rebinding the Dock shortcut keeps double press enabled'
+    Stop-Dock
+    Start-Dock
+    Wait-DockTestState { ((Send $main 0x8031).ToInt32() -band 32) -ne 0 } 'Dock did not auto-hide after restart.'
+    [QuickSearchProbe]::Keys($dockKeys)
+    [QuickSearchProbe]::Keys($searchKeys)
+    Start-Sleep -Milliseconds 60
+    Assert (((Send $main 0x8031).ToInt32() -band 48) -eq 48 -and
+        [QuickSearchProbe]::Find($process.Id,'WinDock.QuickSearch') -eq [IntPtr]::Zero) 'One press leaves Dock and Search closed after restart'
+    [QuickSearchProbe]::Keys($dockKeys)
+    [QuickSearchProbe]::Keys($searchKeys)
+    Wait-DockTestState { ((Send $main 0x8031).ToInt32() -band 48) -eq 0 } 'The second Dock press did not reveal the Dock.'
+    $search = Wait-Window 'WinDock.QuickSearch'
+    Assert ([QuickSearchProbe]::Text($search) -eq '快捷搜索') 'The saved Dock shortcut and Search count interleaved presses independently'
+
+    [QuickSearchProbe]::Keys($clipboardKeys)
+    [QuickSearchProbe]::Keys($searchKeys)
+    Start-Sleep -Milliseconds 60
+    Assert ([QuickSearchProbe]::IsWindow($search)) 'One press leaves the current panel open after restart'
+    [QuickSearchProbe]::Keys($clipboardKeys)
+    Wait-DockTestState { ![QuickSearchProbe]::IsWindow($search) } 'The second Clipboard press did not switch panels.'
+    $clipboardWindow = Wait-Window 'WinDock.QuickSearch'
+    Assert ([QuickSearchProbe]::Text($clipboardWindow) -eq '剪贴板') 'Clipboard counts its own pair across a Search shortcut press'
+    [void](Send $clipboardWindow 0x0010)
+    Stop-Dock
+
+    foreach ($key in @('DockHotkeyModifiers','DockHotkeyKey','DockHotkeyDoubleTap','SearchHotkeyDoubleTap')) {
+        [void][QuickSearchProbe]::WritePrivateProfileString('Dock',$key,$null,$config)
+    }
+    [void][QuickSearchProbe]::WritePrivateProfileString('Dock','SearchHotkeyModifiers','3',$config)
+    [void][QuickSearchProbe]::WritePrivateProfileString('Dock','SearchHotkeyKey','68',$config)
+    $dockKeys = @(0x11,0x12,0x44)
+    Start-Dock
+    Wait-DockTestState { ((Send $main 0x8031).ToInt32() -band 32) -ne 0 } 'Dock did not auto-hide for the legacy shortcut test.'
+    [QuickSearchProbe]::Keys($dockKeys)
+    $search = Wait-Window 'WinDock.QuickSearch'
+    Assert ([QuickSearchProbe]::Text($search) -eq '快捷搜索' -and
+        ((Send $main 0x8031).ToInt32() -band 32) -ne 0) 'A saved legacy Search shortcut keeps working when it matches the new Dock default'
+    [void](Send $search 0x0010)
+    [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+    $panel = Wait-Window 'WinDock.Settings'
+    Click $panel 205
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,382)) -match '不可用') 'A conflicting Dock default is reported in Behavior settings'
+
+    Click $panel 207
+    Click $panel 330
+    Wait-DockTestState { ((Send $main 0x8031).ToInt32() -band 32) -ne 0 } 'Dock did not auto-hide after Search was disabled.'
+    [QuickSearchProbe]::Keys($dockKeys)
+    Wait-DockTestState { ((Send $main 0x8031).ToInt32() -band 48) -eq 0 } 'Dock did not reclaim its shortcut after Search was disabled.'
+    Assert $true 'Disabling Search immediately releases its legacy shortcut to Dock'
+    Stop-Dock
+    Start-Dock
+    [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+    $panel = Wait-Window 'WinDock.Settings'
+    Click $panel 207
+    Click $panel 330
+    Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','QuickSearchEnabled',0,$config) -eq 1) 'A disabled legacy Search shortcut can be re-enabled after restart'
+    [QuickSearchProbe]::Keys($dockKeys)
+    $search = Wait-Window 'WinDock.QuickSearch'
+    Assert ([QuickSearchProbe]::Text($search) -eq '快捷搜索') 'Re-enabling Search takes back its saved shortcut'
+    [void](Send $search 0x0010)
+    [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+    $panel = Wait-Window 'WinDock.Settings'
+    Click $panel 207
+    Click $panel 334
+    [QuickSearchProbe]::Keys($searchKeys)
+    Wait-DockTestState { [QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchHotkeyKey',0,$config) -eq 32 } 'The replacement Search shortcut was not saved.'
+    Click $panel 205
+    Assert (![QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,382))) 'Dock becomes available as soon as Search moves off the shared shortcut'
+    Wait-DockTestState { ((Send $main 0x8031).ToInt32() -band 32) -ne 0 } 'Dock did not auto-hide after rebinding Search.'
+    [QuickSearchProbe]::Keys($dockKeys)
+    Wait-DockTestState { ((Send $main 0x8031).ToInt32() -band 48) -eq 0 } 'The released shortcut did not reveal Dock.'
+    Assert $true 'The released shortcut reveals Dock without restarting'
+
+    Stop-Dock
+    foreach ($key in @('DockHotkeyModifiers','DockHotkeyKey','DockHotkeyDoubleTap','ClipboardHotkeyDoubleTap')) {
+        [void][QuickSearchProbe]::WritePrivateProfileString('Dock',$key,$null,$config)
+    }
+    [void][QuickSearchProbe]::WritePrivateProfileString('Dock','ClipboardHotkeyModifiers','3',$config)
+    [void][QuickSearchProbe]::WritePrivateProfileString('Dock','ClipboardHotkeyKey','68',$config)
+    Start-Dock
+    Wait-DockTestState { ((Send $main 0x8031).ToInt32() -band 32) -ne 0 } 'Dock did not auto-hide for the legacy Clipboard shortcut test.'
+    [QuickSearchProbe]::Keys($dockKeys)
+    $clipboardWindow = Wait-Window 'WinDock.QuickSearch'
+    Assert ([QuickSearchProbe]::Text($clipboardWindow) -eq '剪贴板') 'A saved legacy Clipboard shortcut keeps working when it matches the new Dock default'
+    [void](Send $clipboardWindow 0x0010)
+    [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
+    $panel = Wait-Window 'WinDock.Settings'
+    Click $panel 208
+    Click $panel 353
+    [QuickSearchProbe]::Keys($dockKeys)
+    Wait-DockTestState { ((Send $main 0x8031).ToInt32() -band 48) -eq 0 } 'Dock did not reclaim its shortcut after Clipboard was disabled.'
+    Assert $true 'Disabling Clipboard immediately releases its legacy shortcut to Dock'
+    Click $panel 353
+    [QuickSearchProbe]::Keys($dockKeys)
+    $clipboardWindow = Wait-Window 'WinDock.QuickSearch'
+    Assert ([QuickSearchProbe]::Text($clipboardWindow) -eq '剪贴板') 'Re-enabling Clipboard takes back its saved shortcut'
+    [void](Send $clipboardWindow 0x0010)
+}
 function Sample-Resources([string]$stage) {
     $process.Refresh()
     $before = $process.TotalProcessorTime.TotalMilliseconds
@@ -292,6 +436,13 @@ try {
     foreach ($setting in @(@('QuickSearchEnabled','0'), @('SearchHotkeyModifiers','3'), @('SearchHotkeyKey','32'),
         @('Language','1'), @('SearchAppDirectory',$fixtureFolder), @('ClipboardHistoryDirectory',$clipboardHistoryFolder))) {
         [void][QuickSearchProbe]::WritePrivateProfileString('Dock',$setting[0],$setting[1],$config)
+    }
+    if ($HotkeysOnly) {
+        Test-GlobalHotkeys
+        $result = [ordered]@{ passed = $true; checks = $checks }
+        $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $Report -Encoding UTF8
+        $result | ConvertTo-Json -Depth 5
+        return
     }
     $token = "QuickSearchFixture$PID"
     $appQuery = 'WinDock Search Fixture search-launch-fixture.exe'
@@ -327,6 +478,9 @@ try {
     Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,234)) -eq '快捷搜索') 'Chinese settings page is present'
     Assert ([QuickSearchProbe]::GetDlgItem($panel,342) -eq [IntPtr]::Zero) 'Settings has no independent search scope switch'
     Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,341)) -match 'Everything') 'Search settings explains the file backend'
+    $downloadEverything = [QuickSearchProbe]::GetDlgItem($panel,365)
+    Assert ([QuickSearchProbe]::IsWindowVisible($downloadEverything) -and [QuickSearchProbe]::IsWindowEnabled($downloadEverything) -and
+        [QuickSearchProbe]::Text($downloadEverything) -eq '下载 Everything') 'Everything download is available in Chinese settings while search is disabled'
     Assert ([QuickSearchProbe]::GetDlgItem($panel,353) -eq [IntPtr]::Zero) 'Search settings has no clipboard toggle'
     Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,344)) -eq '应用列表' -and
         [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,345)) -eq '应用网格') 'Layout choices apply to apps'
@@ -367,6 +521,7 @@ try {
     # Switch language through the actual settings controls.
     Click $panel 201; Click $panel 215; Click $panel 207
     Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,234)) -eq 'Quick Search') 'English page updates immediately'
+    Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,365)) -eq 'Download Everything') 'Everything download follows the settings language'
     [QuickSearchProbe]::Capture($panel,(Join-Path $outputFolder 'settings-en.png'))
     Click $panel 208
     Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,234)) -eq 'Clipboard' -and
@@ -742,6 +897,40 @@ try {
     Assert ([Math]::Abs([QuickSearchProbe]::WidthDip($search) - 540) -le 1) 'Configured width survives a process restart'
     Start-Sleep -Milliseconds 250
     Capture-SearchTheme $search 'search-horizontal-dark-zh.png' $true
+    Click $search 105
+    $scrollbar = [QuickSearchProbe]::GetDlgItem($search,117)
+    Assert ([QuickSearchProbe]::IsWindowVisible($scrollbar)) 'Overflowing mixed results show the themed scrollbar'
+    Capture-SearchTheme $search 'search-scrollbar-dark-zh.png' $true
+    $track = [QuickSearchProbe]::ChildBounds($search,$scrollbar)
+    $trackHeight = $track.Bottom - $track.Top
+    $trackWidth = $track.Right - $track.Left
+    $scale = [QuickSearchProbe]::GetDpiForWindow($search) / 96.0
+    $thumbY = [int](10 * $scale)
+    $preview = [Drawing.Bitmap]::new((Join-Path $outputFolder 'search-scrollbar-dark-zh.png'))
+    try {
+        $thumb = $preview.GetPixel($track.Left + [int]($trackWidth / 2),$track.Top + $thumbY)
+        $gutter = $preview.GetPixel($track.Left,$track.Top + $thumbY)
+        Assert ($thumb.R -gt ($gutter.R + 40) -and $thumb.R -lt 210 -and $gutter.R -lt 90) 'The dark scrollbar paints a gray thumb over a matching dark gutter'
+    } finally { $preview.Dispose() }
+    $middle = [int]($trackWidth / 2)
+    $thumbPoint = $middle + $thumbY * 65536
+    $bottomPoint = $middle + ($trackHeight - 1) * 65536
+    [void](Send $scrollbar 0x0201 1 $bottomPoint)
+    [void](Send $scrollbar 0x0202 0 $bottomPoint)
+    Assert ((Send $list 0x018e).ToInt32() -gt 0) 'Clicking the scrollbar track moves down a page'
+    [void](Send $list 0x0197 0)
+    [void](Send $scrollbar 0x0201 1 $thumbPoint)
+    [void](Send $scrollbar 0x0200 1 $bottomPoint)
+    [void](Send $scrollbar 0x0202 0 $bottomPoint)
+    $item = [QuickSearchProbe]::ItemRect($list,0)
+    $lastTop = (Send $list 0x018b).ToInt32() - [int][Math]::Floor($trackHeight / ($item.Bottom - $item.Top))
+    Assert ((Send $list 0x018e).ToInt32() -eq $lastTop) 'Dragging the scrollbar thumb reaches the last full page'
+    [void](Send $list 0x0197 0)
+    [void][QuickSearchProbe]::PostMessage($scrollbar,0x020a,[IntPtr](-7864320),[IntPtr]::Zero)
+    Wait-DockTestState { (Send $list 0x018e).ToInt32() -gt 0 } 'Wheel input over the scrollbar did not scroll the list.'
+    Assert $true 'The mouse wheel scrolls the list over the scrollbar'
+    Set-Query $search $appQuery
+    Assert (![QuickSearchProbe]::IsWindowVisible($scrollbar)) 'A short result list hides the themed scrollbar'
     [void](Send $search 0x0010)
     Stop-Dock
     Assert ([QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,0,0x73)) 'Startup conflict fixture reserves F4'
@@ -814,7 +1003,7 @@ try {
     } else {
         $clock.Restart()
         while ([QuickSearchProbe]::Text($footer) -notmatch '不可用' -and $clock.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 }
-        Assert ([QuickSearchProbe]::Text($footer) -match '不可用') 'Missing Everything reports degraded file search'
+        Assert ([QuickSearchProbe]::Text($footer) -match '不可用.*快捷搜索设置中下载') 'Missing Everything points to the download in search settings'
         Assert ((Send $list 0x018b).ToInt64() -eq 0) 'The file category does not show apps when Everything is unavailable'
     }
     Set-Query $search 'WinDock Search Fixture'

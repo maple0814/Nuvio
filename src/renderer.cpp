@@ -92,12 +92,15 @@ void Renderer::RebuildShelfBrush() {
     const float blue = Channel(appearance_.background, 16);
     const bool solid = appearance_.material == Material::Solid;
     const D2D1_GRADIENT_STOP stops[] = {
-        {0.0f, D2D1::ColorF(Tint(red, solid ? 1.0f : 1.10f), Tint(green, solid ? 1.0f : 1.10f), Tint(blue, solid ? 1.0f : 1.10f))},
+        {0.0f, D2D1::ColorF(Tint(solid ? red : red * 0.82f + 0.18f, solid ? 1.0f : 1.15f),
+                            Tint(solid ? green : green * 0.82f + 0.18f, solid ? 1.0f : 1.15f),
+                            Tint(solid ? blue : blue * 0.82f + 0.18f, solid ? 1.0f : 1.15f))},
+        {0.40f, D2D1::ColorF(Tint(red, solid ? 1.0f : 1.04f), Tint(green, solid ? 1.0f : 1.04f), Tint(blue, solid ? 1.0f : 1.04f))},
         {1.0f, D2D1::ColorF(Tint(red, solid ? 1.0f : 0.88f), Tint(green, solid ? 1.0f : 0.88f), Tint(blue, solid ? 1.0f : 0.88f))}
     };
     shelfBrush_.Reset();
     shelfStops_.Reset();
-    Check(target_->CreateGradientStopCollection(stops, 2, shelfStops_.GetAddressOf()), "Gradient stops");
+    Check(target_->CreateGradientStopCollection(stops, 3, shelfStops_.GetAddressOf()), "Gradient stops");
     Check(target_->CreateLinearGradientBrush(
         D2D1::LinearGradientBrushProperties(D2D1::Point2F(), D2D1::Point2F(0, 1)),
         shelfStops_.Get(), shelfBrush_.GetAddressOf()), "Gradient brush");
@@ -431,13 +434,20 @@ void Renderer::LoadIcons(const std::vector<IconSpec>& icons, int maximumPixels) 
 }
 
 void Renderer::ReleaseText() {
-    textLayout_.Reset(); textFormat_.Reset(); textFactory_.Reset(); labelText_.clear();
+    textLayout_.Reset(); textFormat_.Reset(); labelText_.clear();
+    if (!clockTimeFormat_) textFactory_.Reset();
 }
 
-void Renderer::Label(const std::wstring& text, const Rect& icon) {
+void Renderer::EnsureTextFactory() {
     if (!textFactory_) {
         Check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory),
             reinterpret_cast<IUnknown**>(textFactory_.GetAddressOf())), "DirectWrite factory");
+    }
+}
+
+void Renderer::Label(const std::wstring& text, const Rect& icon) {
+    if (!textFormat_) {
+        EnsureTextFactory();
         NONCLIENTMETRICSW metrics{}; metrics.cbSize = sizeof(metrics);
         const wchar_t* family = SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0) ? metrics.lfMessageFont.lfFaceName : theme::labelFont;
         Check(textFactory_->CreateTextFormat(family, nullptr,
@@ -459,25 +469,43 @@ void Renderer::Label(const std::wstring& text, const Rect& icon) {
     const float bottom = icon.top - 14.0f;
     const auto rect = D2D1::RectF(center - width * 0.5f, bottom - metrics.height - 12.0f,
         center + width * 0.5f, bottom);
-    brush_->SetColor(D2D1::ColorF(theme::shadow.r, theme::shadow.g, theme::shadow.b, 0.12f));
+    brush_->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.22f));
     target_->FillRoundedRectangle(D2D1::RoundedRect(
-        D2D1::RectF(rect.left - 2, rect.top, rect.right + 2, rect.bottom + 3),
+        D2D1::RectF(rect.left - 2, rect.top + 1, rect.right + 2, rect.bottom + 4),
         theme::labelRadius + 2, theme::labelRadius + 2), brush_.Get());
     const auto nativeColor = [](COLORREF value) { return D2D1::ColorF(static_cast<float>(GetRValue(value)) / 255,
         static_cast<float>(GetGValue(value)) / 255, static_cast<float>(GetBValue(value)) / 255); };
     brush_->SetColor(highContrast_ ? nativeColor(GetSysColor(COLOR_WINDOW)) : theme::labelFill);
     target_->FillRoundedRectangle(D2D1::RoundedRect(rect, theme::labelRadius, theme::labelRadius), brush_.Get());
-    brush_->SetColor(theme::rim);
+    brush_->SetColor(highContrast_ ? nativeColor(GetSysColor(COLOR_WINDOWTEXT)) : theme::labelRim);
     target_->DrawRoundedRectangle(D2D1::RoundedRect(rect, theme::labelRadius, theme::labelRadius), brush_.Get(), 0.75f);
     brush_->SetColor(highContrast_ ? nativeColor(GetSysColor(COLOR_WINDOWTEXT)) : theme::labelText);
     target_->DrawTextLayout(D2D1::Point2F(rect.left + theme::labelPadding, rect.top + 6),
         textLayout_.Get(), brush_.Get());
 }
 
+void Renderer::EnsureClockFormats() {
+    if (clockTimeFormat_) return;
+    EnsureTextFactory();
+    const auto centeredFormat = [this](DWRITE_FONT_WEIGHT weight, float size) {
+        ComPtr<IDWriteTextFormat> format;
+        Check(textFactory_->CreateTextFormat(theme::labelFont, nullptr, weight,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", format.GetAddressOf()), "Clock text format");
+        Check(format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER), "Clock text alignment");
+        Check(format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER), "Clock vertical alignment");
+        Check(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP), "Clock text wrapping");
+        return format;
+    };
+    clockWeekdayFormat_ = centeredFormat(DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.0f);
+    clockTimeFormat_ = centeredFormat(DWRITE_FONT_WEIGHT_BOLD, 18.0f);
+}
+
 void Renderer::Draw(HWND window, const POINT& origin, const Layout& layout,
     std::optional<std::size_t> label, std::optional<std::size_t> bouncing,
     float bounceOffset, float hidden, std::optional<std::size_t> dragged, std::wstring_view dragHint,
-    bool fadeDragged, std::optional<float> insertionX) {
+    bool fadeDragged, std::optional<float> insertionX, std::wstring_view clockTime, std::wstring_view clockWeekday) {
+    const bool drawClock = !clockTime.empty() && !clockWeekday.empty() && layout.clock.right > layout.clock.left;
+    if (drawClock) EnsureClockFormats();
     target_->BeginDraw();
     target_->SetTransform(D2D1::Matrix3x2F::Identity());
     target_->Clear(D2D1::ColorF(0, 0.0f));
@@ -523,13 +551,18 @@ void Renderer::Draw(HWND window, const POINT& origin, const Layout& layout,
                 D2D1::RectF(shelf.left + 0.7f, shelf.top + 0.7f, shelf.right - 0.7f, shelf.bottom - 0.7f),
                 std::max(0.0f, radius - 0.7f), std::max(0.0f, radius - 0.7f)), brush_.Get(), 0.75f);
         }
-        for (const float separatorX : layout.separatorX) {
+        for (const float separatorX : {layout.separatorX[0], layout.separatorX[1], layout.clockSeparatorX}) {
             if (separatorX < 0) continue;
             brush_->SetColor(highContrast_ ? contrastInk : darkBackground ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.38f) : theme::separator);
             target_->DrawLine(D2D1::Point2F(separatorX, shelf.top + 13),
                 D2D1::Point2F(separatorX, shelf.bottom - 13), brush_.Get(), 1.0f);
+            if (!highContrast_) {
+                brush_->SetColor(darkBackground ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f) : theme::separatorHighlight);
+                target_->DrawLine(D2D1::Point2F(separatorX + 1.0f, shelf.top + 13),
+                    D2D1::Point2F(separatorX + 1.0f, shelf.bottom - 13), brush_.Get(), 0.75f);
+            }
         }
-        if (layout.slots.empty()) {
+        if (layout.slots.empty() && !drawClock) {
             brush_->SetColor(darkBackground ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.38f) : theme::separator);
             const auto center = D2D1::Point2F((shelf.left + shelf.right) * 0.5f, (shelf.top + shelf.bottom) * 0.5f);
             target_->DrawLine(D2D1::Point2F(center.x - 6, center.y), D2D1::Point2F(center.x + 6, center.y), brush_.Get(), 1.5f);
@@ -551,10 +584,46 @@ void Renderer::Draw(HWND window, const POINT& origin, const Layout& layout,
                 target_->DrawRoundedRectangle(D2D1::RoundedRect(rect, 12, 12), brush_.Get(), 1);
             }
             if (specs_[i].previewRunning) {
-                brush_->SetColor(highContrast_ ? contrastInk : darkBackground ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f) : theme::runningDot);
+                if (!highContrast_ && !darkBackground) {
+                    brush_->SetColor(theme::runningDotGlow);
+                    target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F((rect.left + rect.right) * 0.5f,
+                        layout.slots[i].bounds.bottom + 7.0f), 2.6f, 2.6f), brush_.Get());
+                }
+                brush_->SetColor(highContrast_ ? contrastInk : darkBackground ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f) : theme::runningDot);
                 target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F((rect.left + rect.right) * 0.5f,
-                    layout.slots[i].bounds.bottom + 7.0f), 1.7f, 1.7f), brush_.Get());
+                    layout.slots[i].bounds.bottom + 7.0f), 1.8f, 1.8f), brush_.Get());
             }
+        }
+        if (drawClock) {
+            const auto snap = [this](float coordinate) { return std::round(coordinate * scale_) / scale_; };
+            const auto& clock = layout.clock;
+            constexpr float timeHeight = 22.0f, weekdayHeight = 16.0f;
+            const float centerX = snap((clock.left + clock.right) * 0.5f);
+            const float halfWidth = (clock.right - clock.left) * 0.5f;
+            const float top = snap((clock.top + clock.bottom - timeHeight - weekdayHeight) * 0.5f);
+            const float weekdayTop = snap(top + timeHeight);
+            const float bottom = snap(top + timeHeight + weekdayHeight);
+            const auto timeRow = D2D1::RectF(centerX - halfWidth, top, centerX + halfWidth, weekdayTop);
+            const auto weekdayRow = D2D1::RectF(timeRow.left, weekdayTop, timeRow.right, bottom);
+
+            constexpr float minimumClockOpacity = 0.78f;
+            const float shelfOpacity = shelfBrush_->GetOpacity();
+            if (shelfOpacity < minimumClockOpacity) {
+                const float opacity = (minimumClockOpacity - shelfOpacity) / (1.0f - shelfOpacity);
+                brush_->SetColor(darkBackground ? D2D1::ColorF(0.08f, 0.09f, 0.12f, opacity)
+                    : D2D1::ColorF(0.95f, 0.96f, 0.98f, opacity));
+                target_->FillRoundedRectangle(D2D1::RoundedRect(
+                    D2D1::RectF(timeRow.left + 1, top - 3, timeRow.right - 1, bottom + 3), 9, 9), brush_.Get());
+            }
+            const auto previousAntialiasMode = target_->GetTextAntialiasMode();
+            target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            brush_->SetColor(highContrast_ ? contrastInk : darkBackground ? D2D1::ColorF(0.98f, 0.99f, 1.0f)
+                : D2D1::ColorF(0.09f, 0.11f, 0.15f));
+            target_->DrawText(clockTime.data(), static_cast<UINT32>(clockTime.size()), clockTimeFormat_.Get(),
+                timeRow, brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            target_->DrawText(clockWeekday.data(), static_cast<UINT32>(clockWeekday.size()), clockWeekdayFormat_.Get(),
+                weekdayRow, brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            target_->SetTextAntialiasMode(previousAntialiasMode);
         }
         if (insertionX) {
             brush_->SetColor(highContrast_ ? contrastInk : theme::pinInsertion);

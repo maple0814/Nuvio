@@ -1,7 +1,8 @@
 param(
     [ValidatePattern('^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$')]
     [string]$Repository = 'maple0814/Nuvio',
-    [string]$Tag
+    [string]$Tag,
+    [string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,21 +50,25 @@ foreach ($file in @('Nuvio.exe', 'velopack_libc.dll')) {
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD-PARTY-NOTICES.md'), `
     (Join-Path $root 'assets/icons/fluent-emoji-flat/LICENSE.txt') -Destination $stage
 
-& $dotnet (Join-Path $cli 'tools/net10.0/any/vpk.dll') pack --packId WinDockApp --packTitle Nuvio `
+$packId = 'WinDockApp'
+& $dotnet (Join-Path $cli 'tools/net10.0/any/vpk.dll') pack --packId $packId --packTitle Nuvio `
     --packVersion $version --packDir $stage --mainExe Nuvio.exe --channel win-x64 --runtime win-x64 `
     --icon (Join-Path $root 'assets/icons/windock.ico') --releaseNotes $notes --delta None --noPortable --msi `
     --outputDir $output | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Velopack packaging failed.' }
+$msi = Join-Path $output "$packId-win-x64.msi"
+& (Join-Path $PSScriptRoot 'set-msi-install-directory.ps1') -Path $msi -PackId $packId
 
 & (Join-Path $PSScriptRoot 'build.ps1') -Preset portable -UpdateRepository $Repository | Out-Host
 Copy-Item -LiteralPath (Join-Path $root 'out/build/portable/Nuvio.exe') `
     -Destination (Join-Path $output 'Nuvio-win-x64-Portable.exe')
-Copy-Item -LiteralPath (Join-Path $output 'WinDockApp-win-x64.msi') `
+Copy-Item -LiteralPath $msi `
     -Destination (Join-Path $output 'Nuvio-win-x64.msi')
 
 $files = @('Nuvio-win-x64.msi', 'Nuvio-win-x64-Portable.exe',
     "WinDockApp-$version-win-x64-full.nupkg", 'releases.win-x64.json')
-$destination = Join-Path $root "out/releases/v$version"
+$destination = if ($OutputDirectory) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory) }
+    else { Join-Path $root "out/releases/v$version" }
 $null = New-Item -ItemType Directory -Path $destination -Force
 $checksums = foreach ($file in $files) {
     $path = Join-Path $output $file

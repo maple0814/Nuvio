@@ -197,4 +197,39 @@ std::wstring SearchHotkeyName(UINT modifiers, UINT key) {
     if (GetKeyNameTextW(static_cast<LONG>((scan << 16) | (extended ? 1u << 24 : 0)), label, 128)) return name + label;
     return name + std::to_wstring(key);
 }
+
+bool GlobalHotkey::Configure(HWND owner, bool enabled, Hotkey shortcut) {
+    if (!ValidSearchHotkey(shortcut.modifiers, shortcut.key)) return false;
+    if (!enabled) {
+        Reset();
+        return true;
+    }
+    if (!Uses(shortcut)) {
+        const int candidate = id_ == firstId_ ? firstId_ + 1 : firstId_;
+        if (!RegisterHotKey(owner, candidate, shortcut.modifiers | MOD_NOREPEAT, shortcut.key)) return false;
+        Reset();
+        id_ = candidate;
+        owner_ = owner;
+    }
+    if (shortcut_.doubleTap != shortcut.doubleTap) ClearPress();
+    shortcut_ = shortcut;
+    return true;
+}
+
+void GlobalHotkey::Reset() {
+    if (owner_) UnregisterHotKey(owner_, id_);
+    owner_ = nullptr;
+    ClearPress();
+}
+
+bool GlobalHotkey::ShouldTrigger(DWORD messageTime) {
+    if (!shortcut_.doubleTap) return true;
+    // Use the event timestamp so a busy message loop cannot turn slow presses into a pair.
+    if (firstPress_ && messageTime - *firstPress_ <= GetDoubleClickTime()) {
+        ClearPress();
+        return true;
+    }
+    firstPress_ = messageTime;
+    return false;
+}
 } // namespace dock

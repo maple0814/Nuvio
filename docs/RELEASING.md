@@ -1,6 +1,6 @@
 # 发布 Nuvio
 
-## 生成 Windows 11 x64 发布文件
+## 生成 Windows 10 / 11 x64 发布文件
 
 打包需要 Visual Studio C++ 桌面工作负载和 .NET 10 x64 运行时或 SDK。默认更新源为 `maple0814/Nuvio`，可通过 `-Repository` 指定其他公开仓库。
 
@@ -10,7 +10,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1
 
 脚本读取 `CMakeLists.txt` 的版本和 `docs/releases/v<版本>.md`，对下载的固定版本 Velopack SDK 和打包工具校验 SHA-256，再构建、执行 CTest 并打包。`out/releases/v<版本>/` 包含便携版 EXE、MSI、完整更新包、更新清单和 CI 校验用的 `SHA256SUMS.txt`。更新源编入安装版，运行时无需 GitHub 令牌。
 
-便携版使用 `portable` 构建预设，配置文件位于 EXE 旁边的 `WinDockData`。当前用户的默认安装目录为 `%LOCALAPPDATA%\WinDockApp`，配置目录为 `%LOCALAPPDATA%\WinDock`。发布文件使用 Nuvio 名称。为保持旧版安装兼容，Velopack 包 ID 和更新渠道继续使用 `WinDockApp` 和 `win-x64`。
+便携版使用 `portable` 构建预设，配置文件位于 EXE 旁边的 `WinDockData`。MSI 首次安装时可在「准备安装」页查看并浏览安装目录。当前用户默认安装到 `%LOCALAPPDATA%\WinDockApp`，所有用户默认安装到 `%ProgramFiles%\WinDockApp`。从 0.3.4 及之后的 MSI 安装包升级时，同一安装范围内沿用已登记的目录。安装版配置目录为 `%LOCALAPPDATA%\WinDock`。Velopack 包 ID 和更新渠道继续使用 `WinDockApp` 和 `win-x64`。
+
+Windows Installer 使用已缓存的旧 MSI 卸载旧版。0.3.3 及之前的 MSI 会递归清理安装目录，因此打包脚本会拦截这些 MSI 的覆盖升级。应用内更新保留原有的 MSI 注册信息，保护规则仍适用。打包验证时，用安装目录内的非安装器文件和 `ClipboardHistory\history.jsonl` 检查应用内更新及新 MSI 的卸载是否保留数据。
 
 ## 发布稳定版
 

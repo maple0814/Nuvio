@@ -169,8 +169,12 @@ function Dock-State {
         edge_held=[bool]($state -band 8);target_hidden=[bool]($state -band 16);hidden=[bool]($state -band 32)}
 }
 function Wait-Hidden([string]$stage) {
-    Wait-DockTestState { (Dock-State).hidden } "Dock did not hide: $stage."
-    Assert ((Capture $stage) -lt 300) "Hidden Dock still drew content: $stage."
+    Wait-DockTestState {
+        $state = Dock-State
+        # Migration starts from a hidden frame before animating the Dock back in.
+        $state.hidden -and $state.target_hidden -and !$state.animating
+    } "Dock did not finish hiding: $stage."
+    Wait-DockTestState { (Capture $stage) -lt 300 } "Hidden Dock still drew content: $stage."
 }
 function Memory([string]$stage) {
     $script:process.Refresh()

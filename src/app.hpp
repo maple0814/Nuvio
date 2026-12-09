@@ -39,11 +39,13 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+    enum class HotkeyTarget { None, Dock, Search, Clipboard };
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK SettingsWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
     void LoadSettings();
     void SaveSettings();
+    void SetDockClock(bool enabled, bool onLeft, bool fullWeekday);
     void RecoverTaskbarOverride();
     void SetTaskbarAutoHide(bool enabled);
     void RestoreTaskbarState() noexcept;
@@ -61,7 +63,10 @@ private:
     void CreateSettingsPageControls(HWND window);
     void DestroySettingsPageControls();
     void UpdateSettingsFonts(HWND window);
+    static LRESULT CALLBACK SettingsViewportProc(HWND viewport, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data);
     void LayoutSettings(HWND window);
+    void ScrollSettings(HWND window, int position);
+    bool TranslateSettingsMessage(MSG& message);
     void PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect* clip = nullptr);
     void PaintSettingsControl(HWND window, const glass::ControlPaint& item);
     void UpdateSettingsLanguage();
@@ -83,10 +88,14 @@ private:
     void UpdateVersionControls();
     bool ApplyQuickSearch();
     void ApplyClipboard();
+    bool ApplyHotkey(HotkeyTarget target);
+    Hotkey& Shortcut(HotkeyTarget target);
+    void RevealDock();
     std::filesystem::path DefaultClipboardDirectory() const;
     std::filesystem::path PickClipboardDirectory();
-    bool CaptureSearchHotkey(const MSG& message);
+    bool CaptureHotkey(const MSG& message);
     void FinishHotkeyRecording(const wchar_t* feedback = nullptr);
+    void UpdateShortcutSettings();
     void UpdateQuickSearchSettings();
     void ChooseQuickSearchDirectory();
     bool OpenSearchApplication(const LaunchEntry& entry, bool newInstance, DWORD& error);
@@ -123,12 +132,13 @@ private:
     std::unique_ptr<QuickSearch> quickSearch_;
     std::shared_ptr<std::atomic<UpdateStatus>> updateStatus_;
     bool quickSearchEnabled_ = false, clipboardEnabled_ = false, searchHorizontal_ = false;
-    enum class HotkeyRecording { None, Search, Clipboard };
-    HotkeyRecording recordingHotkey_ = HotkeyRecording::None;
+    HotkeyTarget recordingHotkey_ = HotkeyTarget::None;
     SearchTheme searchTheme_ = SearchTheme::System;
     int searchWidth_ = defaultSearchWidth;
-    UINT searchHotkeyModifiers_ = MOD_CONTROL | MOD_ALT, searchHotkeyKey_ = VK_SPACE;
-    UINT clipboardHotkeyModifiers_ = MOD_CONTROL | MOD_ALT, clipboardHotkeyKey_ = 'V';
+    Hotkey searchShortcut_{MOD_CONTROL | MOD_ALT, VK_SPACE};
+    Hotkey clipboardShortcut_{MOD_CONTROL | MOD_ALT, 'V'};
+    Hotkey dockShortcut_{MOD_CONTROL | MOD_ALT, 'D'};
+    GlobalHotkey dockHotkey_{0x5749};
     std::filesystem::path searchAppDirectory_, clipboardDirectory_;
     HFONT settingsFont_ = nullptr;
     HFONT settingsTitleFont_ = nullptr;
@@ -188,13 +198,16 @@ private:
     float requestedIconSize_ = 54;
     DockAppearance appearance_{};
     Language language_ = Language::English;
-    int settingsPage_ = 0;
+    int settingsPage_ = 0, settingsScroll_ = 0, settingsScrollLimit_ = 0, settingsWheel_ = 0;
     bool settingsDirty_ = false;
     bool autoHide_ = false, mouseActive_ = false, tracking_ = false, menuOpen_ = false;
     bool hideWindowsTaskbar_ = false;
     bool showTrayIcon_ = true;
     bool showSettings_ = true;
     bool showDesktop_ = false;
+    bool showDockClock_ = false;
+    bool dockClockOnLeft_ = false;
+    bool dockClockFullWeekday_ = false;
     std::optional<UINT> originalTaskbarState_;
     UINT appliedTaskbarState_ = 0;
     bool animationTimer_ = false;

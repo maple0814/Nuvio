@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <fstream>
+#include <utility>
 
 namespace dock {
 namespace {
@@ -205,7 +206,7 @@ ClipboardLog::~ClipboardLog() {
 }
 
 bool ClipboardLog::Open() {
-    if (!PrepareClipboardDirectory(directory_)) return false;
+    if (lock_ != INVALID_HANDLE_VALUE || !PrepareClipboardDirectory(directory_)) return false;
     lock_ = CreateFileW((directory_ / L".nuvio-clipboard.lock").c_str(), GENERIC_WRITE | DELETE, 0,
         nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (lock_ == INVALID_HANDLE_VALUE) return false;
@@ -213,6 +214,7 @@ bool ClipboardLog::Open() {
     if (!std::ofstream(path, std::ios::binary | std::ios::app)) return false;
     std::ifstream input(path, std::ios::binary);
     if (!input) return false;
+    cachedFilter_.reset();
     std::uintmax_t completeBytes = 0;
     std::string line;
     while (std::getline(input, line)) {
@@ -270,6 +272,7 @@ bool ClipboardLog::Append(std::uint64_t time, std::wstring text, const Clipboard
         }
         return false;
     }
+    cachedFilter_.reset();
     records_.insert(records_.begin() + position, std::move(record));
     return true;
 }
@@ -288,6 +291,8 @@ bool ClipboardLog::Remove(std::string_view id) {
     log.close();
     if (!log || !MoveFileExW(stage.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return false;
     const bool image = (*position)->IsImage();
+    cachedFilter_.reset();
+    std::erase_if(thumbnails_, [&](const auto& item) { return item.first == id; });
     records_.erase(position);
     if (!image) return true;
     std::error_code fullError, thumbError;
@@ -296,12 +301,12 @@ bool ClipboardLog::Remove(std::string_view id) {
     return !fullError && !thumbError;
 }
 
-ClipboardPage ClipboardLog::Search(const ClipboardFilter& filter) const {
-    ClipboardPage result;
+void ClipboardLog::FindMatches(const ClipboardFilter& filter) {
+    cachedFilter_.reset();
+    matches_.clear();
     const auto words = Words(filter.query);
-    std::vector<std::pair<const std::shared_ptr<const ClipboardRecord>*, std::size_t>> matches;
-    for (auto iterator = records_.rbegin(); iterator != records_.rend(); ++iterator) {
-        const auto& record = **iterator;
+    for (std::size_t index = records_.size(); index-- > 0;) {
+        const auto& record = *records_[index];
         if (record.time < filter.from) break;
         if ((filter.until && record.time >= filter.until) || (filter.kind == ClipboardKind::Text && record.IsImage()) ||
             (filter.kind == ClipboardKind::Image && !record.IsImage())) continue;
@@ -313,21 +318,38 @@ ClipboardPage ClipboardLog::Search(const ClipboardFilter& filter) const {
             first = std::min(first, static_cast<std::size_t>(offset));
             return true;
         });
-        if (matched) matches.emplace_back(&*iterator, first == record.text.size() ? 0 : first);
+        if (matched) matches_.emplace_back(index, first == record.text.size() ? 0 : first);
     }
-    result.count = matches.size();
-    if (matches.empty()) return result;
-    result.page = std::min(filter.page, (matches.size() - 1) / clipboardPageSize);
+    cachedFilter_ = filter;
+}
+
+std::shared_ptr<const ClipboardImage> ClipboardLog::LoadThumbnail(const std::string& id) {
+    const auto found = std::find_if(thumbnails_.begin(), thumbnails_.end(), [&](const auto& item) { return item.first == id; });
+    if (found != thumbnails_.end()) return found->second;
+    auto image = ReadClipboardPngFile(ImagePath(directory_, id, true));
+    if (!image || image->width > 72 || image->height > 72) return {};
+    auto thumbnail = std::make_shared<const ClipboardImage>(std::move(*image));
+    if (thumbnails_.size() == 3 * clipboardPageSize) thumbnails_.pop_front();
+    thumbnails_.emplace_back(id, thumbnail);
+    return thumbnail;
+}
+
+ClipboardPage ClipboardLog::Search(const ClipboardFilter& filter) {
+    if (!cachedFilter_ || cachedFilter_->query != filter.query || cachedFilter_->kind != filter.kind ||
+        cachedFilter_->from != filter.from || cachedFilter_->until != filter.until) FindMatches(filter);
+    ClipboardPage result;
+    result.count = matches_.size();
+    if (!result.count) return result;
+    result.page = std::min(filter.page, (result.count - 1) / clipboardPageSize);
     const auto begin = result.page * clipboardPageSize;
-    const auto end = std::min(matches.size(), begin + clipboardPageSize);
+    const auto end = std::min(result.count, begin + clipboardPageSize);
     result.rows.reserve(end - begin);
     for (auto index = begin; index < end; ++index) {
-        const auto [item, offset] = matches[index];
-        const auto& record = **item;
-        ClipboardRow row{*item, {}, {}};
+        const auto [item, offset] = matches_[index];
+        const auto& record = *records_[item];
+        ClipboardRow row{records_[item], {}, {}};
         if (record.IsImage()) {
-            row.thumbnail = ReadClipboardPngFile(ImagePath(directory_, record.id, true));
-            if (row.thumbnail && (row.thumbnail->width > 72 || row.thumbnail->height > 72)) row.thumbnail.reset();
+            row.thumbnail = LoadThumbnail(record.id);
         } else {
             auto start = offset > 42 ? offset - 42 : 0;
             if (start && record.text[start] >= 0xdc00 && record.text[start] <= 0xdfff) --start;
@@ -346,7 +368,7 @@ std::optional<ClipboardImage> ClipboardLog::ReadImage(const std::filesystem::pat
 }
 
 ClipboardLogWorker::ClipboardLogWorker(HWND notify, std::filesystem::path directory) :
-    notify_(notify), log_(std::move(directory)), thread_([this] { Run(); }) {}
+    notify_(notify), directory_(std::move(directory)), log_(directory_), thread_([this] { Run(); }) {}
 
 ClipboardLogWorker::~ClipboardLogWorker() {
     {
@@ -357,16 +379,29 @@ ClipboardLogWorker::~ClipboardLogWorker() {
     thread_.join();
 }
 
-bool ClipboardLogWorker::Record(std::wstring text, ClipboardImage image) {
-    const auto bytes = text.size() * sizeof(wchar_t) + image.pixels.size();
+bool ClipboardLogWorker::Record(std::wstring text, ClipboardImageSource source) {
+    const auto bytes = text.size() * sizeof(wchar_t) + source.Bytes();
     {
         std::scoped_lock lock(mutex_);
         if (snapshot_.state == State::Unavailable || bytes > maxPendingBytes - pendingBytes_) return false;
-        changes_.push_back({ClipboardNow(), std::move(text), std::move(image), {}});
+        changes_.push_back({ClipboardNow(), std::move(text), std::move(source), {}});
         pendingBytes_ += bytes;
     }
     work_.notify_one();
     return true;
+}
+
+void ClipboardLogWorker::Restore(std::shared_ptr<const ClipboardRecord> record, std::uint64_t token) {
+    std::scoped_lock lock(mutex_);
+    restoreRecord_ = std::move(record);
+    restoreToken_ = token;
+    restored_.reset();
+    work_.notify_one();
+}
+
+std::optional<ClipboardLogWorker::RestoreResult> ClipboardLogWorker::TakeRestore() {
+    std::scoped_lock lock(mutex_);
+    return std::exchange(restored_, std::nullopt);
 }
 
 void ClipboardLogWorker::Remove(std::string id) {
@@ -407,12 +442,17 @@ void ClipboardLogWorker::Run() {
         while (state != State::Unavailable) {
             std::optional<ClipboardFilter> filter;
             Change change;
+            std::shared_ptr<const ClipboardRecord> restore;
+            std::uint64_t token = 0;
             std::uint64_t revision = 0;
             bool changed = false;
             {
                 std::unique_lock lock(mutex_);
-                work_.wait(lock, [&] { return closing_ || !changes_.empty() || searchPending_; });
-                if (!changes_.empty()) {
+                work_.wait(lock, [&] { return closing_ || !changes_.empty() || restoreRecord_ || searchPending_; });
+                if (restoreRecord_ && !closing_) {
+                    restore = std::move(restoreRecord_);
+                    token = restoreToken_;
+                } else if (!changes_.empty()) {
                     change = std::move(changes_.front());
                     changes_.pop_front();
                     changed = true;
@@ -424,13 +464,26 @@ void ClipboardLogWorker::Run() {
                     searchPending_ = false;
                 }
             }
+            if (restore) {
+                auto image = ClipboardLog::ReadImage(directory_, *restore);
+                auto dib = image ? PrepareClipboardDib(*image) : ClipboardDib{};
+                std::scoped_lock lock(mutex_);
+                if (token == restoreToken_ && !closing_) {
+                    restored_.emplace(RestoreResult{token, std::move(dib)});
+                    if (notify_) PostMessageW(notify_, clipboardRestoreMessage, 0, 0);
+                }
+                continue;
+            }
             if (!changed) {
                 Publish(state, revision, filter ? log_.Search(*filter) : ClipboardPage{});
                 continue;
             }
-            const auto bytes = change.text.size() * sizeof(wchar_t) + change.image.pixels.size();
+            const auto bytes = change.text.size() * sizeof(wchar_t) + change.source.Bytes();
             const auto oldState = state;
-            const bool saved = change.remove.empty() ? log_.Append(change.time, std::move(change.text), change.image) : log_.Remove(change.remove);
+            bool saved = true;
+            if (!change.remove.empty()) saved = log_.Remove(change.remove);
+            else if (auto image = DecodeClipboardImage(change.source)) saved = log_.Append(change.time, {}, *image);
+            else if (change.text.find_first_not_of(whitespace) != change.text.npos) saved = log_.Append(change.time, std::move(change.text), {});
             state = saved ? State::Ready : State::WriteFailed;
             std::scoped_lock lock(mutex_);
             pendingBytes_ -= bytes;

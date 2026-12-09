@@ -8,6 +8,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <thread>
 #include <mutex>
@@ -94,7 +95,8 @@ public:
         std::optional<std::size_t> label, std::optional<std::size_t> bouncing,
         float bounceOffset, float hidden, std::optional<std::size_t> dragged = std::nullopt,
         std::wstring_view dragHint = {}, bool fadeDragged = false,
-        std::optional<float> insertionX = std::nullopt);
+        std::optional<float> insertionX = std::nullopt, std::wstring_view clockTime = {},
+        std::wstring_view clockWeekday = {});
     void ReleaseText();
     // Shared pixel decoding for the Dock and settings, including native Shell
     // icons, executable resources and the bundled system entry artwork.
@@ -115,6 +117,8 @@ private:
         HWND receiver = nullptr;
     };
     static void LoadWorker(std::stop_token stop, std::shared_ptr<LoaderState> state);
+    void EnsureTextFactory();
+    void EnsureClockFormats();
     void Label(const std::wstring& text, const Rect& icon);
     void RebuildShelfBrush();
     void ReleaseSurface();
@@ -128,6 +132,7 @@ private:
     ComPtr<IDWriteFactory> textFactory_;
     ComPtr<IDWriteTextFormat> textFormat_;
     ComPtr<IDWriteTextLayout> textLayout_;
+    ComPtr<IDWriteTextFormat> clockTimeFormat_, clockWeekdayFormat_;
     std::wstring labelText_;
     std::vector<IconSpec> specs_;
     std::vector<ComPtr<ID2D1Bitmap>> icons_;

@@ -8,6 +8,10 @@ namespace dock {
 namespace {
 constexpr float shadowMargin = 24.0f;
 
+float ClockSpace(std::size_t count, const Metrics& m) {
+    return m.clockWidth > 0 ? m.clockWidth + (count ? m.gap : 0.0f) : 0.0f;
+}
+
 bool HasSeparatorAt(std::size_t count, const Metrics& m, std::size_t index) {
     return index > 0 && index < count &&
         (index == m.separatorsBefore[0] || index == m.separatorsBefore[1]);
@@ -25,7 +29,8 @@ std::size_t SeparatorCount(std::size_t count, const Metrics& m) {
 std::vector<float> Centers(std::size_t count, const Metrics& m) {
     std::vector<float> centers;
     centers.reserve(count);
-    float x = -BaseWidth(count, m) * 0.5f + m.padding;
+    const float clockReservation = m.clockOnLeft ? ClockSpace(count, m) : 0.0f;
+    float x = -BaseWidth(count, m) * 0.5f + m.padding + clockReservation;
     for (std::size_t i = 0; i < count; ++i) {
         if (HasSeparatorAt(count, m, i)) x += m.separatorWidth;
         centers.push_back(x + m.iconSize * 0.5f);
@@ -48,7 +53,7 @@ std::vector<float> Sizes(const std::vector<float>& centers, const Metrics& m,
 }
 
 float Width(const std::vector<float>& sizes, const Metrics& m) {
-    float width = m.padding * 2;
+    float width = m.padding * 2 + ClockSpace(sizes.size(), m);
     for (float size : sizes) width += size;
     if (!sizes.empty()) width += static_cast<float>(sizes.size() - 1) * m.gap;
     width += static_cast<float>(SeparatorCount(sizes.size(), m)) * m.separatorWidth;
@@ -59,7 +64,8 @@ float MapPointer(const std::vector<float>& centers, const std::vector<float>& si
     const Metrics& m, float logicalPointer) {
     std::vector<float> visual;
     visual.reserve(sizes.size());
-    float x = -Width(sizes, m) * 0.5f + m.padding;
+    const float clockReservation = m.clockOnLeft ? ClockSpace(sizes.size(), m) : 0.0f;
+    float x = -Width(sizes, m) * 0.5f + m.padding + clockReservation;
     for (std::size_t i = 0; i < sizes.size(); ++i) {
         if (HasSeparatorAt(sizes.size(), m, i)) x += m.separatorWidth;
         visual.push_back(x + sizes[i] * 0.5f);
@@ -81,9 +87,10 @@ bool Rect::Contains(float x, float y) const noexcept {
 }
 
 float BaseWidth(std::size_t count, const Metrics& m) {
-    if (count == 0) return m.padding * 2;
+    const float clock = ClockSpace(count, m);
+    if (count == 0) return m.padding * 2 + clock;
     return static_cast<float>(count) * m.iconSize + static_cast<float>(count - 1) * m.gap
-        + m.padding * 2 + static_cast<float>(SeparatorCount(count, m)) * m.separatorWidth;
+        + m.padding * 2 + static_cast<float>(SeparatorCount(count, m)) * m.separatorWidth + clock;
 }
 
 float FrameWidth(std::size_t count, const Metrics& m) {
@@ -102,12 +109,18 @@ Layout ComputeLayout(std::size_t count, const Metrics& m, float frameWidth,
     result.frameBottom = frameHeight;
     hover = std::clamp(hover, 0.0f, 1.0f);
     hidden = std::clamp(hidden, 0.0f, 1.0f);
-    const float shelfHeight = m.iconSize + 23.0f;
+    constexpr float minimumClockShelfHeight = 46.0f;
+    const float shelfHeight = std::max(m.iconSize + 23.0f, m.clockWidth > 0 ? minimumClockShelfHeight : 0.0f);
     const float shelfTop = frameHeight - m.bottomInset - shelfHeight;
     const float shift = (frameHeight - 2.0f - shelfTop) * hidden;
     if (count == 0) {
-        result.shelf = {frameWidth * 0.5f - m.padding, shelfTop + shift,
-            frameWidth * 0.5f + m.padding, frameHeight - m.bottomInset + shift};
+        const float width = BaseWidth(count, m);
+        result.shelf = {frameWidth * 0.5f - width * 0.5f, shelfTop + shift,
+            frameWidth * 0.5f + width * 0.5f, frameHeight - m.bottomInset + shift};
+        if (m.clockWidth > 0) {
+            const float left = result.shelf.left + m.padding;
+            result.clock = {left, shelfTop + shift, left + m.clockWidth, frameHeight - m.bottomInset + shift};
+        }
         return result;
     }
     const auto centers = Centers(count, m);
@@ -125,7 +138,12 @@ Layout ComputeLayout(std::size_t count, const Metrics& m, float frameWidth,
     const float left = (frameWidth - width) * 0.5f;
     result.shelf = {left, shelfTop + shift, left + width,
         frameHeight - m.bottomInset + shift};
-    float x = left + m.padding;
+    if (m.clockWidth > 0) {
+        const float clockLeft = m.clockOnLeft ? left + m.padding : left + width - m.padding - m.clockWidth;
+        result.clock = {clockLeft, shelfTop + shift, clockLeft + m.clockWidth, frameHeight - m.bottomInset + shift};
+        result.clockSeparatorX = m.clockOnLeft ? result.clock.right + m.gap * 0.5f : result.clock.left - m.gap * 0.5f;
+    }
+    float x = left + m.padding + (m.clockOnLeft ? ClockSpace(count, m) : 0.0f);
     const float baseline = frameHeight - m.bottomInset - 14.0f + shift;
     result.slots.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {

@@ -17,12 +17,14 @@ struct Rect {
 struct Metrics {
     float iconSize = 54.0f;
     float gap = 10.0f;
+    float clockWidth = 0.0f;
     float padding = 13.0f;
     float maxScale = 1.75f;
     float influenceSlots = 2.35f;
     float bottomInset = 8.0f;
     std::array<std::size_t, 2> separatorsBefore{7, 0};
     float separatorWidth = 15.0f;
+    bool clockOnLeft = false;
 };
 
 struct Slot {
@@ -32,8 +34,10 @@ struct Slot {
 
 struct Layout {
     Rect shelf;
+    Rect clock;
     std::vector<Slot> slots;
     std::array<float, 2> separatorX{-1.0f, -1.0f};
+    float clockSeparatorX = -1.0f;
     float frameBottom = 0.0f;
 };
 

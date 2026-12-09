@@ -23,7 +23,9 @@ constexpr UINT_PTR applicationTimer = 6;
 constexpr UINT_PTR monitorEdgeTimer = 7;
 constexpr UINT_PTR monitorPositionTimer = 8;
 constexpr UINT_PTR updateTimer = 9;
+constexpr UINT_PTR dockClockTimer = 10;
 constexpr UINT updateIntervalMs = 24 * 60 * 60 * 1000;
+constexpr float dockClockWidth = 128.0f;
 constexpr UINT applicationChanged = WM_APP + 1;
 constexpr UINT trayIconMessage = WM_APP + 6;
 constexpr UINT testDockStateMessage = WM_APP + 49;
@@ -38,6 +40,19 @@ bool ClearTaskbarRecoveryRecord(const std::filesystem::path& configPath) {
     WritePrivateProfileStringW(L"Dock", L"TaskbarOverride", L"0", configPath.c_str());
     WritePrivateProfileStringW(nullptr, nullptr, nullptr, configPath.c_str());
     return GetPrivateProfileIntW(L"Dock", L"TaskbarOverride", 1, configPath.c_str()) == 0;
+}
+
+void FormatDockClock(Language language, bool fullWeekday, wchar_t (&timeText)[9], wchar_t (&dateWeekdayText)[40]) {
+    SYSTEMTIME time{};
+    GetLocalTime(&time);
+    swprintf_s(timeText, L"%02d:%02d:%02d", time.wHour, time.wMinute, time.wSecond);
+    static constexpr const wchar_t* englishDays[]{L"Sun", L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat"};
+    static constexpr const wchar_t* englishFullDays[]{L"Sunday", L"Monday", L"Tuesday", L"Wednesday", L"Thursday", L"Friday", L"Saturday"};
+    static constexpr const wchar_t* chineseDays[]{L"周日", L"周一", L"周二", L"周三", L"周四", L"周五", L"周六"};
+    static constexpr const wchar_t* chineseFullDays[]{L"星期日", L"星期一", L"星期二", L"星期三", L"星期四", L"星期五", L"星期六"};
+    const auto& days = language == Language::Chinese ? (fullWeekday ? chineseFullDays : chineseDays)
+        : (fullWeekday ? englishFullDays : englishDays);
+    swprintf_s(dateWeekdayText, L"%02d/%02d  %ls", time.wMonth, time.wDay, days[time.wDayOfWeek]);
 }
 
 std::wstring Environment(const wchar_t* variable) {
@@ -154,6 +169,7 @@ void ParseOptions(Options& options) {
 App::App(Options options) : options_(std::move(options)) {}
 
 App::~App() {
+    dockHotkey_.Reset();
     quickSearch_.reset();
     installedAppScanThread_.request_stop();
     ConfigureMonitorInput(false);
@@ -208,16 +224,18 @@ void App::LoadSettings() {
         minSearchWidth, maxSearchWidth);
     const UINT searchTheme = GetPrivateProfileIntW(L"Dock", L"SearchTheme", 0, configPath_.c_str());
     searchTheme_ = searchTheme <= static_cast<UINT>(SearchTheme::Dark) ? static_cast<SearchTheme>(searchTheme) : SearchTheme::System;
-    searchHotkeyModifiers_ = GetPrivateProfileIntW(L"Dock", L"SearchHotkeyModifiers", MOD_CONTROL | MOD_ALT, configPath_.c_str());
-    searchHotkeyKey_ = GetPrivateProfileIntW(L"Dock", L"SearchHotkeyKey", VK_SPACE, configPath_.c_str());
-    if (!ValidSearchHotkey(searchHotkeyModifiers_, searchHotkeyKey_)) {
-        searchHotkeyModifiers_ = MOD_CONTROL | MOD_ALT; searchHotkeyKey_ = VK_SPACE;
-    }
-    clipboardHotkeyModifiers_ = GetPrivateProfileIntW(L"Dock", L"ClipboardHotkeyModifiers", MOD_CONTROL | MOD_ALT, configPath_.c_str());
-    clipboardHotkeyKey_ = GetPrivateProfileIntW(L"Dock", L"ClipboardHotkeyKey", 'V', configPath_.c_str());
-    if (!ValidSearchHotkey(clipboardHotkeyModifiers_, clipboardHotkeyKey_)) {
-        clipboardHotkeyModifiers_ = MOD_CONTROL | MOD_ALT; clipboardHotkeyKey_ = 'V';
-    }
+    const auto loadShortcut = [&](Hotkey& shortcut, const wchar_t* modifiersKey, const wchar_t* virtualKey, const wchar_t* doubleTapKey) {
+        const UINT modifiers = GetPrivateProfileIntW(L"Dock", modifiersKey, static_cast<INT>(shortcut.modifiers), configPath_.c_str());
+        const UINT key = GetPrivateProfileIntW(L"Dock", virtualKey, static_cast<INT>(shortcut.key), configPath_.c_str());
+        if (ValidSearchHotkey(modifiers, key)) {
+            shortcut.modifiers = modifiers;
+            shortcut.key = key;
+        }
+        shortcut.doubleTap = GetPrivateProfileIntW(L"Dock", doubleTapKey, 0, configPath_.c_str()) != 0;
+    };
+    loadShortcut(searchShortcut_, L"SearchHotkeyModifiers", L"SearchHotkeyKey", L"SearchHotkeyDoubleTap");
+    loadShortcut(clipboardShortcut_, L"ClipboardHotkeyModifiers", L"ClipboardHotkeyKey", L"ClipboardHotkeyDoubleTap");
+    loadShortcut(dockShortcut_, L"DockHotkeyModifiers", L"DockHotkeyKey", L"DockHotkeyDoubleTap");
     wchar_t searchDirectory[32768]{};
     GetPrivateProfileStringW(L"Dock", L"SearchAppDirectory", L"", searchDirectory, 32768, configPath_.c_str());
     searchAppDirectory_ = searchDirectory;
@@ -247,6 +265,9 @@ void App::LoadSettings() {
     const int savedSettings = GetPrivateProfileIntW(L"Dock", L"ShowSettingsItem", -1, configPath_.c_str());
     showSettings_ = savedSettings < 0 ? true : savedSettings != 0;
     showDesktop_ = GetPrivateProfileIntW(L"Dock", L"ShowDesktopItem", 0, configPath_.c_str()) != 0;
+    showDockClock_ = GetPrivateProfileIntW(L"Dock", L"ShowDockClock", 0, configPath_.c_str()) != 0;
+    dockClockOnLeft_ = GetPrivateProfileIntW(L"Dock", L"DockClockOnLeft", 0, configPath_.c_str()) != 0;
+    dockClockFullWeekday_ = GetPrivateProfileIntW(L"Dock", L"DockClockFullWeekday", 0, configPath_.c_str()) != 0;
     const bool pinsChanged = EnsureSystemPins(pins_, showSettings_, showDesktop_);
     if (!std::filesystem::exists(pinsPath) || pinsChanged ||
         GetPrivateProfileIntW(L"Pins", L"FolderShortcutMigrated", 0, pinsPath.c_str()) != 1) SavePins(pinsPath, pins_);
@@ -352,14 +373,22 @@ void App::SaveSettings() {
         {L"QuickSearchEnabled", quickSearchEnabled_ ? L"1" : L"0"},
         {L"SearchClipboardEnabled", clipboardEnabled_ ? L"1" : L"0"},
         {L"ClipboardHistoryDirectory", clipboardDirectory_.wstring()},
-        {L"ClipboardHotkeyModifiers", std::to_wstring(clipboardHotkeyModifiers_)},
-        {L"ClipboardHotkeyKey", std::to_wstring(clipboardHotkeyKey_)},
+        {L"DockHotkeyModifiers", std::to_wstring(dockShortcut_.modifiers)},
+        {L"DockHotkeyKey", std::to_wstring(dockShortcut_.key)},
+        {L"DockHotkeyDoubleTap", dockShortcut_.doubleTap ? L"1" : L"0"},
+        {L"ClipboardHotkeyModifiers", std::to_wstring(clipboardShortcut_.modifiers)},
+        {L"ClipboardHotkeyKey", std::to_wstring(clipboardShortcut_.key)},
+        {L"ClipboardHotkeyDoubleTap", clipboardShortcut_.doubleTap ? L"1" : L"0"},
         {L"SearchHorizontal", searchHorizontal_ ? L"1" : L"0"},
         {L"SearchWidth", std::to_wstring(searchWidth_)}, {L"SearchTheme", std::to_wstring(static_cast<int>(searchTheme_))},
-        {L"SearchHotkeyModifiers", std::to_wstring(searchHotkeyModifiers_)},
-        {L"SearchHotkeyKey", std::to_wstring(searchHotkeyKey_)},
+        {L"SearchHotkeyModifiers", std::to_wstring(searchShortcut_.modifiers)},
+        {L"SearchHotkeyKey", std::to_wstring(searchShortcut_.key)},
+        {L"SearchHotkeyDoubleTap", searchShortcut_.doubleTap ? L"1" : L"0"},
         {L"SearchAppDirectory", searchAppDirectory_.wstring()},
         {L"FollowMouseMonitor", followMouseMonitor_ ? L"1" : L"0"},
+        {L"ShowDockClock", showDockClock_ ? L"1" : L"0"},
+        {L"DockClockOnLeft", dockClockOnLeft_ ? L"1" : L"0"},
+        {L"DockClockFullWeekday", dockClockFullWeekday_ ? L"1" : L"0"},
         {L"IconSize", size}, {L"Opacity", opacity}, {L"BorderOpacity", borderOpacity},
         {L"CornerRadius", radius}, {L"BackgroundColor", color}, {L"Language", language},
         {L"ShowSettingsItem", showSettings_ ? L"1" : L"0"},
@@ -370,6 +399,44 @@ void App::ApplyAppearance() {
     glass::SetMaterial(appearance_.material);
     renderer_.SetAppearance(appearance_);
     Render();
+}
+
+void App::SetDockClock(bool enabled, bool onLeft, bool fullWeekday) {
+    const bool wasEnabled = showDockClock_;
+    const bool wasOnLeft = dockClockOnLeft_;
+    const bool wasFullWeekday = dockClockFullWeekday_;
+    if (enabled == wasEnabled && onLeft == wasOnLeft && fullWeekday == wasFullWeekday) return;
+    const bool needsLayout = enabled != wasEnabled || (enabled && onLeft != wasOnLeft);
+    const bool starting = enabled && !wasEnabled;
+    if (starting && !SetTimer(window_, dockClockTimer, 1000, nullptr)) {
+        throw std::runtime_error("Dock clock timer creation failed");
+    }
+    const auto refresh = [this, needsLayout] {
+        if (needsLayout) {
+            transition_ = 1;
+            const LONG previousOrigin = origin_.x;
+            ConfigureWindow(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST));
+            const float offset = static_cast<float>(previousOrigin - origin_.x) / scale_;
+            animatedPointerX_ += offset;
+            pointerX_ += offset;
+        }
+        if (needsLayout || showDockClock_) Render();
+    };
+    showDockClock_ = enabled;
+    dockClockOnLeft_ = onLeft;
+    dockClockFullWeekday_ = fullWeekday;
+    try {
+        refresh();
+        CommitPanelSettings();
+    } catch (...) {
+        showDockClock_ = wasEnabled;
+        dockClockOnLeft_ = wasOnLeft;
+        dockClockFullWeekday_ = wasFullWeekday;
+        if (starting) KillTimer(window_, dockClockTimer);
+        refresh();
+        throw;
+    }
+    if (wasEnabled && !enabled) KillTimer(window_, dockClockTimer);
 }
 
 bool App::UpdateTrayIcon(bool shellRestarted) {
@@ -426,6 +493,12 @@ int App::Run(HINSTANCE instance) {
     motionEnabled_ = options_.smokeTest || clientAnimation != FALSE;
     animationClock_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
         TIMER_MODIFY_STATE | SYNCHRONIZE);
+    if (!animationClock_) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_INVALID_PARAMETER || error == ERROR_NOT_SUPPORTED) {
+            animationClock_ = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_MODIFY_STATE | SYNCHRONIZE);
+        }
+    }
     if (!animationClock_) throw std::runtime_error("Animation clock creation failed");
     if (options_.smokeTest && !options_.trackApplications) icons_ = PreviewIcons(options_.itemCount);
     WNDCLASSEXW wc{};
@@ -447,6 +520,7 @@ int App::Run(HINSTANCE instance) {
         });
         ApplyQuickSearch();
         ApplyClipboard();
+        ApplyHotkey(HotkeyTarget::Dock);
     }
     taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
     renderer_.Initialize(window_);
@@ -474,6 +548,9 @@ int App::Run(HINSTANCE instance) {
     } else if (autoHide_) {
         SetTimer(window_, hideTimer, 900, nullptr);
     }
+    if (showDockClock_ && !SetTimer(window_, dockClockTimer, 1000, nullptr)) {
+        throw std::runtime_error("Dock clock timer creation failed");
+    }
     StartUpdateCheck();
     bool running = true;
     int exitCode = 0;
@@ -490,11 +567,11 @@ int App::Run(HINSTANCE instance) {
                 running = false;
                 break;
             }
-            if (CaptureSearchHotkey(message)) continue;
+            if (CaptureHotkey(message)) continue;
             if (quickSearch_ && quickSearch_->PreTranslate(message)) continue;
             if (settingsWindow_ && IsWindow(settingsWindow_) &&
                 (message.hwnd == settingsWindow_ || IsChild(settingsWindow_, message.hwnd)) &&
-                IsDialogMessageW(settingsWindow_, &message)) continue;
+                TranslateSettingsMessage(message)) continue;
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -536,10 +613,13 @@ void App::ConfigureWindow(HMONITOR monitor) {
     metrics_ = Metrics{};
     if (!options_.smokeTest || options_.trackApplications) metrics_.separatorsBefore = separatorsBefore_;
     metrics_.iconSize = requestedIconSize_;
+    metrics_.clockWidth = showDockClock_ ? dockClockWidth : 0.0f;
+    metrics_.clockOnLeft = dockClockOnLeft_;
     const float available = static_cast<float>(info.rcWork.right - info.rcWork.left - 16) / scale_;
     const float original = FrameWidth(icons_.size(), metrics_);
     if (original > available) {
-        const float fit = std::max(0.1f, (available - 48.0f) / (original - 48.0f));
+        const float fixedWidth = FrameWidth(0, metrics_) - 2 * metrics_.padding;
+        const float fit = std::max(0.1f, (available - fixedWidth) / (original - fixedWidth));
         metrics_.iconSize *= fit;
         metrics_.gap *= fit;
         metrics_.padding *= fit;
@@ -580,7 +660,16 @@ void App::Render() {
         const auto blend = [this](float a, float b) { return a + (b - a) * transition_; };
         const auto interpolate = [&](const Rect& a, const Rect& b) { return Rect{
             blend(a.left, b.left), blend(a.top, b.top), blend(a.right, b.right), blend(a.bottom, b.bottom)}; };
+        const auto targetShelf = layout_.shelf;
         layout_.shelf = interpolate(transitionShelf_, layout_.shelf);
+        if (showDockClock_) {
+            const float offset = dockClockOnLeft_ ? layout_.shelf.left - targetShelf.left : layout_.shelf.right - targetShelf.right;
+            layout_.clock.left += offset;
+            layout_.clock.right += offset;
+            layout_.clock.top = layout_.shelf.top;
+            layout_.clock.bottom = layout_.shelf.bottom;
+            layout_.clockSeparatorX += offset;
+        }
         for (std::size_t i = 0; i < layout_.slots.size(); ++i) layout_.slots[i].bounds = interpolate(transitionSlots_[i], layout_.slots[i].bounds);
     }
     std::optional<std::size_t> dragged;
@@ -609,7 +698,13 @@ void App::Render() {
     float bounce = 0;
     if (bouncing_) bounce = Bounce(std::chrono::duration<float>(Clock::now() - bounceStart_).count());
     const auto* dragHint = dragSourcePinned_ && dragRemove_ ? Texts(language_).menuRemove : dragPinDestination_ ? Texts(language_).menuKeep : L"";
-    renderer_.Draw(window_, origin_, layout_, label_, bouncing_, bounce, hidden_, dragged, dragHint, dragSourcePinned_ && dragRemove_, insertionX);
+    wchar_t clockTime[9]{};
+    wchar_t clockDateWeekday[40]{};
+    if (showDockClock_ && hidden_ < 0.999f) {
+        FormatDockClock(language_, dockClockFullWeekday_, clockTime, clockDateWeekday);
+    }
+    renderer_.Draw(window_, origin_, layout_, label_, bouncing_, bounce, hidden_, dragged, dragHint,
+        dragSourcePinned_ && dragRemove_, insertionX, clockTime, clockDateWeekday);
     SetPropW(window_, L"WinDock.ItemCount", reinterpret_cast<HANDLE>(icons_.size()));
     ++frameCount_;
     const double milliseconds = std::chrono::duration<double, std::milli>(Clock::now() - started).count();
@@ -697,6 +792,16 @@ void App::MouseLeave() {
     KillTimer(window_, labelTimer);
     EnsureAnimation();
     if (autoHide_ && !menuOpen_ && !edgeReveal_) SetTimer(window_, hideTimer, 700, nullptr);
+}
+
+void App::RevealDock() {
+    UpdateFullscreen();
+    if (fullscreen_) return;
+    hiddenTarget_ = 0;
+    if (autoHide_ && !mouseActive_ && !menuOpen_ && !edgeReveal_) {
+        SetTimer(window_, hideTimer, 3000, nullptr);
+    }
+    EnsureAnimation();
 }
 
 void App::StartBounce(std::size_t index) {
@@ -1080,15 +1185,16 @@ LRESULT CALLBACK App::WindowProc(HWND window, UINT message, WPARAM wparam, LPARA
 }
 
 LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
-    if (message == WM_HOTKEY && recordingHotkey_ != HotkeyRecording::None) {
-        if (LOWORD(lparam) != 0 || HIWORD(lparam) != 0) {
-            const bool recordingClipboard = recordingHotkey_ == HotkeyRecording::Clipboard;
-            const UINT modifiers = LOWORD(lparam), key = HIWORD(lparam);
-            const bool same = recordingClipboard ? modifiers == clipboardHotkeyModifiers_ && key == clipboardHotkeyKey_ :
-                modifiers == searchHotkeyModifiers_ && key == searchHotkeyKey_;
-            FinishHotkeyRecording(same ? L"" : SearchTexts(language_).conflict);
+    if (message == WM_HOTKEY) {
+        if (recordingHotkey_ != HotkeyTarget::None) {
+            const Hotkey pressed{LOWORD(lparam), HIWORD(lparam)};
+            FinishHotkeyRecording(Shortcut(recordingHotkey_).SameKeys(pressed) ? L"" : SearchTexts(language_).conflict);
+            return 0;
         }
-        return 0;
+        if (dockHotkey_.Handles(wparam)) {
+            if (dockHotkey_.ShouldTrigger(static_cast<DWORD>(GetMessageTime()))) RevealDock();
+            return 0;
+        }
     }
     if (quickSearch_ && quickSearch_->HandleMessage(message, wparam)) {
         if (message == quickSearchCatalogMessage || message == clipboardLogMessage) UpdateQuickSearchSettings();
@@ -1274,6 +1380,9 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
             monitorCheckPending_ = false;
             CheckMonitorEdge();
         } else if (wparam == updateTimer) StartUpdateCheck();
+        else if (wparam == dockClockTimer) {
+            if (showDockClock_ && !fullscreen_ && hidden_ < 0.999f) Render();
+        }
         else if (wparam == testTimer) SmokeTick();
         else if (wparam == displayTimer) {
             KillTimer(window_, displayTimer);
@@ -1294,6 +1403,9 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_POWERBROADCAST:
         if (wparam == PBT_APMRESUMEAUTOMATIC) SetTimer(window_, displayTimer, 250, nullptr);
         return TRUE;
+    case WM_TIMECHANGE:
+        if (showDockClock_ && !fullscreen_ && hidden_ < 0.999f) Render();
+        return 0;
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
         if (!options_.smokeTest) {
