@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <shellapi.h>
 #include <optional>
 #include <memory>
 #include <string>
@@ -41,17 +42,26 @@ private:
     using Clock = std::chrono::steady_clock;
     enum class HotkeyTarget { None, Dock, Search, Clipboard };
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    static LRESULT CALLBACK StatusBarWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK SettingsWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
+    LRESULT HandleStatusBarMessage(UINT message, WPARAM wparam, LPARAM lparam);
     void LoadSettings();
     void SaveSettings();
     void SetDockClock(bool enabled, bool onLeft, bool fullWeekday);
+    void SetStatusBar(bool enabled);
+    void CreateStatusBar();
+    void DestroyStatusBar() noexcept;
+    bool RegisterStatusBarAppBar();
+    void ConfigureStatusBar(HMONITOR monitor);
+    void PaintStatusBar(HDC dc, const RECT& client);
     void RecoverTaskbarOverride();
     void SetTaskbarAutoHide(bool enabled);
     void RestoreTaskbarState() noexcept;
     bool UpdateTrayIcon(bool shellRestarted = false);
     static bool LaunchAtStartupEnabled();
     static bool SetLaunchAtStartup(bool enabled);
+    bool EnsureTrayIcon();
     void RemoveTrayIcon() noexcept;
     void ConfigureWindow(HMONITOR monitor);
     void Render();
@@ -181,6 +191,11 @@ private:
     UINT taskbarCreated_ = 0;
     HICON trayIcon_ = nullptr;
     bool trayIconAdded_ = false, trayIconVersion4_ = false;
+    HWND statusBarWindow_ = nullptr;
+    APPBARDATA statusBarAppBar_{};
+    RECT statusBarRect_{};
+    RECT statusBarTrayBounds_{};
+    bool statusBarAppBarRegistered_ = false, statusBarTrayHovered_ = false;
     std::vector<std::pair<std::wstring, std::wstring>> monitors_;
     std::optional<LaunchEntry> dragEntry_;
     std::vector<LaunchEntry> dragOriginalPins_;
@@ -208,6 +223,7 @@ private:
     bool showSettings_ = true;
     bool showDesktop_ = false;
     bool showDockClock_ = false;
+    bool showStatusBar_ = true;
     bool dockClockOnLeft_ = false;
     bool dockClockFullWeekday_ = false;
     std::optional<UINT> originalTaskbarState_;

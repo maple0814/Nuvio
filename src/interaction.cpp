@@ -57,6 +57,7 @@ void App::UpdateFullscreen() {
     if (fullscreen_ == fullscreen) return;
     fullscreen_ = fullscreen;
     ShowWindow(window_, fullscreen ? SW_HIDE : SW_SHOWNOACTIVATE);
+    if (statusBarWindow_) ShowWindow(statusBarWindow_, fullscreen ? SW_HIDE : SW_SHOWNOACTIVATE);
     if (fullscreen) {
         EndDrag(true);
         MouseLeave();

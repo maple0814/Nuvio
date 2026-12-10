@@ -49,7 +49,8 @@ enum ControlId {
     quickLayoutHint, firstSectionLabel, secondSectionLabel,
     showDockClockCheck, dockClockPlacementLabel, dockClockLeft, dockClockRight,
     dockClockWeekdayLabel, dockClockWeekdayShort, dockClockWeekdayFull,
-    dockWakeHotkeyLabel, dockWakeHotkeyValue, dockWakeHotkeyChange, dockWakeDoubleTap, dockWakeStatus,
+    showStatusBarCheck = 387,
+    dockWakeHotkeyLabel = 378, dockWakeHotkeyValue, dockWakeHotkeyChange, dockWakeDoubleTap, dockWakeStatus,
     quickDoubleTap, clipboardDoubleTap, dockWakeSectionLabel, launchAtStartupCheck
 };
 // Keep existing page/control IDs stable; Background and Language now live in Appearance.
@@ -61,7 +62,7 @@ constexpr NavigationGroup navigationGroups[]{
     {12, L"Workspace", L"桌面"}, {124, L"Tools", L"工具"}, {276, L"General", L"常规"}
 };
 struct SettingsBand { int top, bottom; };
-constexpr SettingsBand dockControls{78, 233}, dockSystem{273, 440};
+constexpr SettingsBand dockControls{78, 229}, dockSystem{267, 440};
 constexpr SettingsBand appearanceSurface{78, 194}, appearanceMetrics{234, 344}, appearanceLanguage{360, 416};
 constexpr SettingsBand aboutSupport{78, 216}, aboutUpdates{256, 326};
 constexpr SettingsBand behaviorDisplay{78, 243}, behaviorSystem{275, 339}, behaviorShortcut{371, 440};
@@ -630,6 +631,7 @@ void App::CreateSettingsPageControls(HWND window) {
         create(L"STATIC", strings.dockClockWeekdayLabel, SS_LEFT, dockClockWeekdayLabel);
         create(L"BUTTON", strings.dockClockWeekdayFormats[0], WS_TABSTOP | BS_OWNERDRAW, dockClockWeekdayShort);
         create(L"BUTTON", strings.dockClockWeekdayFormats[1], WS_TABSTOP | BS_OWNERDRAW, dockClockWeekdayFull);
+        create(L"BUTTON", strings.showStatusBarLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showStatusBarCheck);
         break;
     case 1: {
         create(L"BUTTON", strings.resetButton, WS_TABSTOP | BS_PUSHBUTTON, resetButton);
@@ -852,13 +854,14 @@ void App::LayoutSettings(HWND window) {
         switchRow(hideTaskbarCheck, dockControls.top + 99);
         place(hideTaskbarHint, contentLeft, dockControls.top + 127, contentWidth, 20);
         heading(systemItemsLabel, dockSystem);
-        switchRow(showSettingsCheck, dockSystem.top + 6);
-        switchRow(showDesktopCheck, dockSystem.top + 38);
-        switchRow(showDockClockCheck, dockSystem.top + 70);
-        place(dockClockPlacementLabel, contentLeft, dockSystem.top + 102, contentWidth - controlWidth - 8, rowHeight);
-        choices(dockClockLeft, 2, dockSystem.top + 102);
-        place(dockClockWeekdayLabel, contentLeft, dockSystem.top + 134, contentWidth - controlWidth - 8, rowHeight);
-        choices(dockClockWeekdayShort, 2, dockSystem.top + 134);
+        switchRow(showSettingsCheck, dockSystem.top + 4);
+        switchRow(showDesktopCheck, dockSystem.top + 32);
+        switchRow(showDockClockCheck, dockSystem.top + 60);
+        place(dockClockPlacementLabel, contentLeft, dockSystem.top + 88, contentWidth - controlWidth - 8, rowHeight);
+        choices(dockClockLeft, 2, dockSystem.top + 88);
+        place(dockClockWeekdayLabel, contentLeft, dockSystem.top + 116, contentWidth - controlWidth - 8, rowHeight);
+        choices(dockClockWeekdayShort, 2, dockSystem.top + 116);
+        switchRow(showStatusBarCheck, dockSystem.top + 144);
         break;
     case 1: {
         place(resetButton, pageRight - 154, headerActionTop, 154, rowHeight);
@@ -1086,7 +1089,7 @@ void App::PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect
     switch (settingsPage_) {
     case 0:
         drawGroup(dockControls, {46, 91});
-        drawGroup(dockSystem, {36, 68, 100, 132});
+        drawGroup(dockSystem, {28, 56, 84, 112, 140});
         break;
     case 1:
         drawGroup(appearanceSurface, {43});
@@ -1147,7 +1150,7 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
     GetClassNameW(control, className, 64);
     const bool slider = id == sizeTrack || id == opacityTrack || id == borderOpacityTrack || id == radiusTrack || id == quickWidthTrack;
     const bool toggle = id == autoHideCheck || id == hideTaskbarCheck ||
-        id == showSettingsCheck || id == showDesktopCheck || id == showDockClockCheck || id == fullscreenCheck ||
+        id == showSettingsCheck || id == showDesktopCheck || id == showDockClockCheck || id == showStatusBarCheck || id == fullscreenCheck ||
         id == showTrayIconCheck || id == launchAtStartupCheck || id == followMouseMonitorCheck || id == quickEnable || id == clipboardEnable ||
         id == dockWakeDoubleTap || id == quickDoubleTap || id == clipboardDoubleTap;
     const bool checked = toggle && SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -1365,6 +1368,9 @@ void App::UpdateSettingsControls() {
     }
     if (const HWND control = Control(settingsWindow_, showDockClockCheck)) {
         SendMessageW(control, BM_SETCHECK, showDockClock_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    if (const HWND control = Control(settingsWindow_, showStatusBarCheck)) {
+        SendMessageW(control, BM_SETCHECK, showStatusBar_ ? BST_CHECKED : BST_UNCHECKED, 0);
     }
     for (int id : {dockClockLeft, dockClockRight, dockClockWeekdayShort, dockClockWeekdayFull}) {
         if (const HWND control = Control(settingsWindow_, id)) InvalidateRect(control, nullptr, FALSE);
@@ -1724,6 +1730,7 @@ void App::UpdateSettingsLanguage() {
     set(showSettingsCheck, strings.showSettingsLabel);
     set(showDesktopCheck, strings.showDesktopLabel);
     set(showDockClockCheck, strings.showDockClockLabel);
+    set(showStatusBarCheck, strings.showStatusBarLabel);
     set(dockClockPlacementLabel, strings.dockClockPlacementLabel);
     set(dockClockLeft, strings.dockClockPositions[0]);
     set(dockClockRight, strings.dockClockPositions[1]);
@@ -2183,6 +2190,11 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
                 UpdateSettingsControls();
                 throw;
             }
+        } else if (id == showStatusBarCheck) {
+            const bool enabled = SendMessageW(Control(window, showStatusBarCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            try { SetStatusBar(enabled); }
+            catch (...) { UpdateSettingsControls(); throw; }
+            UpdateSettingsControls();
         } else if (id == launchAtStartupCheck) {
             const bool enabled = SendMessageW(Control(window, launchAtStartupCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
             if (!SetLaunchAtStartup(enabled)) {

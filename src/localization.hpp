@@ -18,6 +18,7 @@ struct UiStrings {
     const wchar_t* showSettingsLabel;
     const wchar_t* showDesktopLabel;
     const wchar_t* showDockClockLabel;
+    const wchar_t* showStatusBarLabel;
     const wchar_t* dockClockPlacementLabel;
     const wchar_t* dockClockPositions[2];
     const wchar_t* dockClockWeekdayLabel;
@@ -116,7 +117,7 @@ inline const UiStrings& Texts(Language language) {
         L"Automatically hide Dock",
         L"Automatically hide Windows taskbar", L"Windows restores it when Nuvio closes.",
         L"System items", L"Show Settings", L"Show Desktop",
-        L"Show Dock clock", L"Clock position", {L"Left", L"Right"},
+        L"Show Dock clock", L"Show top status bar", L"Clock position", {L"Left", L"Right"},
         L"Weekday format", {L"Mon", L"Monday"},
         L"Show Dock shortcut", L"Double-press shortcut", L"Shortcut unavailable. Choose another.",
         L"Settings", L"Show Desktop",
@@ -185,7 +186,7 @@ inline const UiStrings& Texts(Language language) {
         L"自动隐藏 Dock",
         L"自动隐藏 Windows 任务栏", L"退出 Nuvio 后会恢复原来的任务栏状态。",
         L"系统入口", L"显示系统设置", L"显示回到桌面",
-        L"显示 Dock 时钟", L"时钟位置", {L"左侧", L"右侧"},
+        L"显示 Dock 时钟", L"显示顶部状态栏", L"时钟位置", {L"左侧", L"右侧"},
         L"星期格式", {L"周一", L"星期一"},
         L"唤起 Dock 快捷键", L"双击快捷键唤起", L"快捷键不可用，请更换一个。",
         L"系统设置", L"回到桌面",
