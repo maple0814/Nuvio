@@ -50,7 +50,7 @@ enum ControlId {
     showDockClockCheck, dockClockPlacementLabel, dockClockLeft, dockClockRight,
     dockClockWeekdayLabel, dockClockWeekdayShort, dockClockWeekdayFull,
     dockWakeHotkeyLabel, dockWakeHotkeyValue, dockWakeHotkeyChange, dockWakeDoubleTap, dockWakeStatus,
-    quickDoubleTap, clipboardDoubleTap, dockWakeSectionLabel
+    quickDoubleTap, clipboardDoubleTap, dockWakeSectionLabel, launchAtStartupCheck
 };
 // Keep existing page/control IDs stable; Background and Language now live in Appearance.
 constexpr int navigationOrder[]{0, 1, 6, 7, 8, 5, 4};
@@ -64,7 +64,7 @@ struct SettingsBand { int top, bottom; };
 constexpr SettingsBand dockControls{78, 233}, dockSystem{273, 440};
 constexpr SettingsBand appearanceSurface{78, 194}, appearanceMetrics{234, 344}, appearanceLanguage{360, 416};
 constexpr SettingsBand aboutSupport{78, 216}, aboutUpdates{256, 326};
-constexpr SettingsBand behaviorDisplay{78, 252}, behaviorTray{284, 331}, behaviorShortcut{365, 440};
+constexpr SettingsBand behaviorDisplay{78, 243}, behaviorSystem{275, 339}, behaviorShortcut{371, 440};
 constexpr SettingsBand searchShortcut{50, 159}, searchAppearance{170, 310}, searchSources{338, 444};
 constexpr SettingsBand clipboardShortcut{78, 198}, clipboardStorage{236, 348};
 constexpr int pinnedListTop = 78, scannedListTop = 143, appListBottom = 380;
@@ -76,7 +76,7 @@ SectionLabels DetailSections(int page, Language language) {
     case 0: return {zh ? L"尺寸与显示" : L"Size and visibility", nullptr};
     case 1: return {zh ? L"材质与颜色" : L"Material and color", zh ? L"透明度与圆角" : L"Opacity and corners"};
     case 4: return {zh ? L"产品信息" : L"Product information", zh ? L"软件更新" : L"Software updates"};
-    case 5: return {zh ? L"屏幕与全屏应用" : L"Displays and fullscreen apps", zh ? L"通知区域" : L"Notification area"};
+    case 5: return {zh ? L"屏幕与全屏应用" : L"Displays and fullscreen apps", zh ? L"系统选项" : L"System options"};
     case 7: return {zh ? L"搜索来源" : L"Search sources", nullptr};
     case 8: return {zh ? L"启用与快捷键" : L"Activation and shortcut", nullptr};
     default: return {};
@@ -692,6 +692,7 @@ void App::CreateSettingsPageControls(HWND window) {
         create(L"STATIC", strings.followMouseMonitorHint, SS_LEFT, followMouseMonitorHint);
         create(L"BUTTON", strings.fullscreenLabel, WS_TABSTOP | BS_AUTOCHECKBOX, fullscreenCheck);
         create(L"BUTTON", strings.showTrayIconLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showTrayIconCheck);
+        create(L"BUTTON", strings.launchAtStartupLabel, WS_TABSTOP | BS_AUTOCHECKBOX, launchAtStartupCheck);
         for (int id : {dockWakeSectionLabel, dockWakeHotkeyLabel, dockWakeHotkeyValue, dockWakeStatus}) {
             create(L"STATIC", L"", SS_LEFT, id);
         }
@@ -905,13 +906,14 @@ void App::LayoutSettings(HWND window) {
         place(monitorCombo, controlLeft, behaviorDisplay.top + 10, controlWidth, 180);
         switchRow(followMouseMonitorCheck, behaviorDisplay.top + 55);
         place(followMouseMonitorHint, contentLeft, behaviorDisplay.top + 83, contentWidth, 38);
-        switchRow(fullscreenCheck, behaviorDisplay.top + 138);
-        heading(secondSectionLabel, behaviorTray);
-        switchRow(showTrayIconCheck, behaviorTray.top + 9);
+        switchRow(fullscreenCheck, behaviorDisplay.top + 130);
+        heading(secondSectionLabel, behaviorSystem);
+        switchRow(showTrayIconCheck, behaviorSystem.top + 4);
+        switchRow(launchAtStartupCheck, behaviorSystem.top + 32);
         place(dockWakeSectionLabel, pageLeft, behaviorShortcut.top - 26, 150, 22);
         place(dockWakeStatus, pageLeft + 156, behaviorShortcut.top - 26, pageWidth - 156, 22);
-        shortcutRow(dockWakeHotkeyLabel, dockWakeHotkeyValue, dockWakeHotkeyChange, behaviorShortcut.top + 6);
-        switchRow(dockWakeDoubleTap, behaviorShortcut.top + 41);
+        shortcutRow(dockWakeHotkeyLabel, dockWakeHotkeyValue, dockWakeHotkeyChange, behaviorShortcut.top + 4);
+        switchRow(dockWakeDoubleTap, behaviorShortcut.top + 37);
         break;
     case 6: {
         place(addAppsButton, pageRight - 140, headerActionTop, 140, rowHeight);
@@ -1096,9 +1098,9 @@ void App::PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect
         drawGroup(aboutUpdates);
         break;
     case 5:
-        drawGroup(behaviorDisplay, {46, 129});
-        drawGroup(behaviorTray);
-        drawGroup(behaviorShortcut, {38});
+        drawGroup(behaviorDisplay, {46, 123});
+        drawGroup(behaviorSystem, {32});
+        drawGroup(behaviorShortcut, {34});
         break;
     case 6: {
         const float top = pageTop + (showingInstalledApps_ ? scannedListTop : pinnedListTop);
@@ -1145,8 +1147,8 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
     GetClassNameW(control, className, 64);
     const bool slider = id == sizeTrack || id == opacityTrack || id == borderOpacityTrack || id == radiusTrack || id == quickWidthTrack;
     const bool toggle = id == autoHideCheck || id == hideTaskbarCheck ||
-        id == showSettingsCheck || id == showDesktopCheck || id == showDockClockCheck || id == fullscreenCheck || id == showTrayIconCheck ||
-        id == followMouseMonitorCheck || id == quickEnable || id == clipboardEnable ||
+        id == showSettingsCheck || id == showDesktopCheck || id == showDockClockCheck || id == fullscreenCheck ||
+        id == showTrayIconCheck || id == launchAtStartupCheck || id == followMouseMonitorCheck || id == quickEnable || id == clipboardEnable ||
         id == dockWakeDoubleTap || id == quickDoubleTap || id == clipboardDoubleTap;
     const bool checked = toggle && SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
     RECT channel{}, thumb{};
@@ -1369,6 +1371,9 @@ void App::UpdateSettingsControls() {
     }
     if (const HWND control = Control(settingsWindow_, showTrayIconCheck)) {
         SendMessageW(control, BM_SETCHECK, showTrayIcon_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    if (const HWND control = Control(settingsWindow_, launchAtStartupCheck)) {
+        SendMessageW(control, BM_SETCHECK, LaunchAtStartupEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
     }
     int index = static_cast<int>(std::size(backgroundPresets));
     for (std::size_t i = 0; i < std::size(backgroundPresets); ++i) {
@@ -1728,6 +1733,7 @@ void App::UpdateSettingsLanguage() {
     set(monitorLabel, strings.monitorLabel);
     set(fullscreenCheck, strings.fullscreenLabel);
     set(showTrayIconCheck, strings.showTrayIconLabel);
+    set(launchAtStartupCheck, strings.launchAtStartupLabel);
     set(followMouseMonitorCheck, strings.followMouseMonitorLabel);
     set(followMouseMonitorHint, strings.followMouseMonitorHint);
     set(materialLabel, strings.materialLabel);
@@ -2177,6 +2183,14 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
                 UpdateSettingsControls();
                 throw;
             }
+        } else if (id == launchAtStartupCheck) {
+            const bool enabled = SendMessageW(Control(window, launchAtStartupCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (!SetLaunchAtStartup(enabled)) {
+                UpdateSettingsControls();
+                SetWindowTextW(Control(window, feedbackText), Texts(language_).launchAtStartupUnavailable);
+                return 0;
+            }
+            SetWindowTextW(Control(window, feedbackText), L"");
         } else if (id == fullscreenCheck) {
             avoidFullscreen_ = SendMessageW(Control(window, fullscreenCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
             UpdateFullscreen(); CommitPanelSettings();

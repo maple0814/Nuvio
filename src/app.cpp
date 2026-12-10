@@ -35,6 +35,8 @@ constexpr UINT settingsMenuCommand = 12;
 constexpr UINT endTaskMenuCommand = 13;
 constexpr UINT taskbarStateMask = ABS_AUTOHIDE | ABS_ALWAYSONTOP;
 constexpr wchar_t windowClass[] = L"WinDock.VisualPrototype";
+constexpr wchar_t startupRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t startupRunValue[] = L"Nuvio";
 
 bool ClearTaskbarRecoveryRecord(const std::filesystem::path& configPath) {
     WritePrivateProfileStringW(L"Dock", L"TaskbarOverride", L"0", configPath.c_str());
@@ -468,6 +470,40 @@ bool App::UpdateTrayIcon(bool shellRestarted) {
     data.uVersion = NOTIFYICON_VERSION_4;
     trayIconVersion4_ = Shell_NotifyIconW(NIM_SETVERSION, &data) != FALSE;
     return true;
+}
+
+bool App::LaunchAtStartupEnabled() {
+    DWORD bytes = 0;
+    return RegGetValueW(HKEY_CURRENT_USER, startupRunKey, startupRunValue,
+        RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr, nullptr, &bytes) == ERROR_SUCCESS &&
+        bytes > sizeof(wchar_t);
+}
+
+bool App::SetLaunchAtStartup(bool enabled) {
+    HKEY key = nullptr;
+    if (enabled) {
+        std::wstring executable(32768, L'\0');
+        const DWORD capacity = static_cast<DWORD>(executable.size());
+        const DWORD length = GetModuleFileNameW(nullptr, executable.data(), capacity);
+        if (length == 0 || length >= capacity) return false;
+        executable.resize(length);
+        const std::wstring command = L"\"" + executable + L"\"";
+
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, startupRunKey, 0, nullptr, 0, KEY_SET_VALUE,
+            nullptr, &key, nullptr) != ERROR_SUCCESS) return false;
+        const DWORD bytes = static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t));
+        const LSTATUS status = RegSetValueExW(key, startupRunValue, 0, REG_SZ,
+            reinterpret_cast<const BYTE*>(command.c_str()), bytes);
+        RegCloseKey(key);
+        return status == ERROR_SUCCESS;
+    }
+
+    const LSTATUS openStatus = RegOpenKeyExW(HKEY_CURRENT_USER, startupRunKey, 0, KEY_SET_VALUE, &key);
+    if (openStatus == ERROR_FILE_NOT_FOUND) return true;
+    if (openStatus != ERROR_SUCCESS) return false;
+    const LSTATUS deleteStatus = RegDeleteValueW(key, startupRunValue);
+    RegCloseKey(key);
+    return deleteStatus == ERROR_SUCCESS || deleteStatus == ERROR_FILE_NOT_FOUND;
 }
 
 void App::RemoveTrayIcon() noexcept {

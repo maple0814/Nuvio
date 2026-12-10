@@ -233,7 +233,7 @@ function Assert-PanelLayout($panel, [string]$stage) {
     foreach ($id in [WinDockSettingsProbe]::VisibleControls($panel)) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
-        $toggles = @(213,245,248,250,265,280,300,330,353,371,381,383,384)
+        $toggles = @(213,245,248,250,265,280,300,330,353,371,381,383,384,386)
         $captions = @(200,201,204,205,206,207,208,215,216,219,234,241,242,252,253,254,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385) + $toggles
         if ($id -in $captions) {
             $inset = if ($id -ge 200 -and $id -le 208) { 46 } elseif ($id -in $toggles) { 53 } elseif ($id -eq 219) { 32 } elseif ($id -in @(234,312)) { 0 } else { 2 }
@@ -692,6 +692,19 @@ $saved.FollowMouseMonitor = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock',
 $saved.Monitor = [WinDockSettingsProbe]::ReadIni($config, 'Dock', 'Monitor')
 $saved.Language = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'Language', 0, $config)
 $saved.HideWindowsTaskbar = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'HideWindowsTaskbar', 0, $config)
+$startupRunPath = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$savedStartupValue = $null
+$savedStartupKind = $null
+$startupKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($startupRunPath)
+if ($startupKey) {
+    try {
+        if ($startupKey.GetValueNames() -contains 'Nuvio') {
+            $savedStartupKind = $startupKey.GetValueKind('Nuvio')
+            $savedStartupValue = $startupKey.GetValue('Nuvio', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        }
+    } finally { $startupKey.Dispose() }
+}
+$savedStartupEnabled = ($savedStartupKind -in @('String', 'ExpandString')) -and $savedStartupValue.Length -gt 0
 $originalTaskbarFlags = [WinDockSettingsProbe]::TaskbarState() -band 3
 $checks = 0
 $samples = [Collections.Generic.List[object]]::new()
@@ -753,6 +766,9 @@ try {
         if ($page -eq 5) {
             Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,280))) 'The tray icon toggle is missing.'
             Assert ((Send ([WinDockSettingsProbe]::GetDlgItem($panel,280)) 0x00f0).ToInt64() -eq $saved.ShowTrayIcon) 'The tray icon toggle does not reflect its saved preference.'
+            $startupControl = [WinDockSettingsProbe]::GetDlgItem($panel,386)
+            Assert ([WinDockSettingsProbe]::IsWindowVisible($startupControl)) 'The startup toggle is missing.'
+            Assert ((Send $startupControl 0x00f0).ToInt64() -eq [int]$savedStartupEnabled) 'The startup toggle does not reflect the current Run entry.'
             Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,300))) 'The monitor follow toggle is missing.'
             Assert ((Send ([WinDockSettingsProbe]::GetDlgItem($panel,300)) 0x00f0).ToInt64() -eq $saved.FollowMouseMonitor) 'The monitor follow toggle does not reflect its saved preference.'
             foreach ($id in 260..262) {
@@ -901,6 +917,20 @@ try {
         Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','ShowTrayIcon',-1,$config) -eq [int]$enabled) "Tray icon preference $enabled was not saved."
     }
     Set-Check $panel 280 ([bool]$saved.ShowTrayIcon)
+    $startupKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($startupRunPath)
+    try {
+        Set-Check $panel 386 $false
+        Set-Check $panel 386 $true
+        Assert ($startupKey.GetValue('Nuvio') -eq ('"{0}"' -f $exe)) 'The startup entry must point to the quoted executable path.'
+        Assert ($startupKey.GetValueKind('Nuvio') -eq 'String') 'The startup entry must use REG_SZ.'
+        Set-Check $panel 386 $false
+        Assert ($startupKey.GetValueNames() -notcontains 'Nuvio') 'Disabling startup did not remove the Run entry.'
+    } finally {
+        try {
+            if ($null -ne $savedStartupKind) { $startupKey.SetValue('Nuvio', $savedStartupValue, $savedStartupKind) }
+            else { $startupKey.DeleteValue('Nuvio', $false) }
+        } finally { $startupKey.Dispose() }
+    }
     foreach ($enabled in @($false,$true)) {
         Set-Check $panel 300 $enabled
         Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','FollowMouseMonitor',-1,$config) -eq [int]$enabled) "Monitor follow preference $enabled was not saved."

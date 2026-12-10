@@ -79,6 +79,8 @@ struct UiStrings {
     const wchar_t* recycleName;
     const wchar_t* showTrayIconLabel;
     const wchar_t* trayIconUnavailable;
+    const wchar_t* launchAtStartupLabel;
+    const wchar_t* launchAtStartupUnavailable;
     const wchar_t* borderOpacityLabel;
     const wchar_t* followMouseMonitorLabel;
     const wchar_t* followMouseMonitorHint;
@@ -160,6 +162,8 @@ inline const UiStrings& Texts(Language language) {
         L"Recycle Bin stays at the right.", L"pinned items", L"Recycle Bin",
         L"Show tray icon",
         L"Could not show the tray icon. Check that Windows Explorer is running.",
+        L"Launch at startup",
+        L"Could not change the startup setting.",
         L"Border opacity",
         L"Move Dock to the display at the pointer's bottom edge",
         L"Pause at a display's bottom edge to bring Dock there. The display above is used at startup or when this is off.",
@@ -227,6 +231,8 @@ inline const UiStrings& Texts(Language language) {
         L"回收站保留在 Dock 右侧。", L"个固定项目", L"回收站",
         L"显示托盘图标",
         L"无法显示托盘图标，请检查 Windows 资源管理器是否正在运行。",
+        L"开机自启动",
+        L"无法更改开机自启动设置。",
         L"边框不透明度",
         L"触底切换到鼠标所在屏幕",
         L"在屏幕底边短暂停留即可切换；上方显示器用于启动定位，或关闭此功能时固定显示。",

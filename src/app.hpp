@@ -50,6 +50,8 @@ private:
     void SetTaskbarAutoHide(bool enabled);
     void RestoreTaskbarState() noexcept;
     bool UpdateTrayIcon(bool shellRestarted = false);
+    static bool LaunchAtStartupEnabled();
+    static bool SetLaunchAtStartup(bool enabled);
     void RemoveTrayIcon() noexcept;
     void ConfigureWindow(HMONITOR monitor);
     void Render();
