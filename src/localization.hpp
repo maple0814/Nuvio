@@ -19,6 +19,18 @@ struct UiStrings {
     const wchar_t* showDesktopLabel;
     const wchar_t* showDockClockLabel;
     const wchar_t* showStatusBarLabel;
+    const wchar_t* showStatusBarIconLabel;
+    const wchar_t* statusBarTrayLabel;
+    const wchar_t* statusBarTrayHint;
+    const wchar_t* statusBarTraySection;
+    const wchar_t* statusBarTrayWindows;
+    const wchar_t* statusBarTrayEmpty;
+    const wchar_t* statusBarTrayDisabled;
+    const wchar_t* statusBarTrayFolded;
+    const wchar_t* statusBarTrayShown;
+    const wchar_t* statusBarTrayHidden;
+    const wchar_t* statusBarMaterialLabel;
+    const wchar_t* statusBarOpacityLabel;
     const wchar_t* dockClockPlacementLabel;
     const wchar_t* dockClockPositions[2];
     const wchar_t* dockClockWeekdayLabel;
@@ -112,12 +124,18 @@ struct UiStrings {
 inline const UiStrings& Texts(Language language) {
     static constexpr UiStrings english{
         L"Nuvio Settings",
-        {L"Dock", L"Appearance", L"Background", L"Language", L"Help & about", L"Behavior", L"Pinned apps", L"Quick Search", L"Clipboard"},
+        {L"Dock", L"Appearance", L"Top status bar", L"Language", L"Help & about", L"Behavior", L"Pinned apps", L"Quick Search", L"Clipboard"},
         L"Icon size", L"Shelf opacity", L"Corner radius", L"Background color", L"Display language",
         L"Automatically hide Dock",
         L"Automatically hide Windows taskbar", L"Windows restores it when Nuvio closes.",
         L"System items", L"Show Settings", L"Show Desktop",
-        L"Show Dock clock", L"Show top status bar", L"Clock position", {L"Left", L"Right"},
+        L"Show Dock clock", L"Show top status bar",
+        L"Show Nuvio icon",
+        L"Show Windows tray icons", L"Follows Windows tray visibility. Choose which icons appear in the top bar below.",
+        L"Tray icons", L"Windows tray settings", L"No active tray icons found.",
+        L"Enable the status bar and tray icons to choose individual icons.",
+        L"Hidden by Windows", L"Shown in top bar", L"Hidden in top bar",
+        L"Status bar material", L"Background opacity", L"Clock position", {L"Left", L"Right"},
         L"Weekday format", {L"Mon", L"Monday"},
         L"Show Dock shortcut", L"Double-press shortcut", L"Shortcut unavailable. Choose another.",
         L"Settings", L"Show Desktop",
@@ -181,12 +199,18 @@ inline const UiStrings& Texts(Language language) {
     };
     static constexpr UiStrings chinese{
         L"Nuvio 设置",
-        {L"Dock", L"外观", L"背景", L"语言", L"帮助与关于", L"行为", L"固定应用", L"快捷搜索", L"剪贴板"},
+        {L"Dock", L"外观", L"顶部状态栏", L"语言", L"帮助与关于", L"行为", L"固定应用", L"快捷搜索", L"剪贴板"},
         L"图标大小", L"底板不透明度", L"圆角半径", L"背景颜色", L"界面语言",
         L"自动隐藏 Dock",
         L"自动隐藏 Windows 任务栏", L"退出 Nuvio 后会恢复原来的任务栏状态。",
         L"系统入口", L"显示系统设置", L"显示回到桌面",
-        L"显示 Dock 时钟", L"显示顶部状态栏", L"时钟位置", {L"左侧", L"右侧"},
+        L"显示 Dock 时钟", L"显示顶部状态栏",
+        L"显示 Nuvio 图标",
+        L"显示 Windows 托盘图标", L"跟随 Windows 的托盘显示设置，可在下方选择顶部栏显示的图标。",
+        L"托盘图标", L"Windows 托盘设置", L"当前没有活动的托盘图标。",
+        L"开启顶部状态栏和托盘图标后，可选择各个图标。",
+        L"Windows 已折叠", L"在顶部栏显示", L"已在顶部栏隐藏",
+        L"状态栏材质", L"背景不透明度", L"时钟位置", {L"左侧", L"右侧"},
         L"星期格式", {L"周一", L"星期一"},
         L"唤起 Dock 快捷键", L"双击快捷键唤起", L"快捷键不可用，请更换一个。",
         L"系统设置", L"回到桌面",

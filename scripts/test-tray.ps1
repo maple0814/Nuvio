@@ -31,7 +31,11 @@ public static class TrayProbe {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr window,StringBuilder text,int count);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window,uint message,IntPtr wparam,IntPtr lparam);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window,uint message,IntPtr wparam,IntPtr lparam);
-    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window,int id);
+    [DllImport("user32.dll", EntryPoint="GetDlgItem")] static extern IntPtr NativeGetDlgItem(IntPtr window,int id);
+    public static IntPtr GetDlgItem(IntPtr window,int id) {
+        IntPtr control=NativeGetDlgItem(window,id);
+        return control!=IntPtr.Zero ? control : NativeGetDlgItem(NativeGetDlgItem(window,367),id);
+    }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr process,uint flags);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
@@ -265,6 +269,30 @@ try {
     Assert-Icon $false 'Quitting from the tray menu left an icon behind.'
     Assert ([TrayProbe]::WritePrivateProfileString('Dock','ShowTrayIcon',$null,$config)) 'Could not prepare a missing tray preference.'
     Start-Dock; Assert-Icon $true 'A missing tray preference should default to enabled.'; Stop-Dock
+    foreach ($iteration in 1..3) {
+        Start-Dock
+        $panel=Open-Panel
+        Click $panel 202
+        Click $panel 387
+        Click $panel 387
+        # Closing immediately can reenter an outstanding Shell appbar call.
+        [void](Send $main 0x10)
+        Assert ($process.WaitForExit(5000)) 'Toggling the top status bar before exit left Nuvio running.'
+        Assert ($process.ExitCode -eq 0) 'Toggling the top status bar before exit caused an application error.'
+        Assert-Icon $false 'The tray icon remained after the status bar exit regression test.'
+    }
+    foreach ($iteration in 1..3) {
+        $process=Start-DockTestProcess $exe $profile
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            $main=[TrayProbe]::Find($process.Id,'WinDock.VisualPrototype')
+        } while ($main -eq [IntPtr]::Zero -and !$process.HasExited -and $clock.ElapsedMilliseconds -lt 5000)
+        Assert ($main -ne [IntPtr]::Zero) 'The Dock window was not created during the startup exit regression test.'
+        [void](Send $main 0x10)
+        Assert ($process.WaitForExit(5000)) 'Closing Nuvio during startup left it running.'
+        Assert ($process.ExitCode -eq 0) 'Closing Nuvio during startup caused an application error.'
+        Assert-Icon $false 'The tray icon remained after the startup exit regression test.'
+    }
     $result=[ordered]@{passed=$true;checks=$checks;activation='mouse and keyboard callbacks';menu='compact opaque charcoal; English/Chinese, all Dock materials, keyboard selection, checkmark, toggle, Escape, Quit';menu_peak_working_set=($menuMemory|Measure-Object -Maximum).Maximum;menu_gdi_before=$menuGdi;menu_gdi_after=$menuGdiAfter;menu_user_before=$menuUser;menu_user_after=$menuUserAfter;lifecycle='real Shell add/delete, toggle, normal exit, tray-menu exit';restart='enabled, disabled and missing preferences';shell_recovery='simulated icon loss and repeated TaskbarCreated messages; Explorer was not restarted';gdi_before=$gdi;gdi_after=$gdiAfter;user_before=$user;user_after=$userAfter;toggle_batches=$toggleSamples}
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Report)))
     $result | ConvertTo-Json | Set-Content -LiteralPath $Report -Encoding utf8

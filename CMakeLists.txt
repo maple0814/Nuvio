@@ -38,7 +38,7 @@ target_compile_definitions(dock_applications PUBLIC UNICODE _UNICODE WIN32_LEAN_
 target_link_libraries(dock_applications PUBLIC user32 ole32 shell32 advapi32 dwmapi propsys)
 
 add_executable(Nuvio WIN32
-    src/main.cpp src/interaction.cpp src/app.cpp src/settings.cpp src/quick_search.cpp src/clipboard_history.cpp src/clipboard_image.cpp src/glass_ui.cpp src/renderer.cpp src/diagnostics.cpp src/updates.cpp
+    src/main.cpp src/interaction.cpp src/app.cpp src/settings.cpp src/system_tray.cpp src/quick_search.cpp src/clipboard_history.cpp src/clipboard_image.cpp src/glass_ui.cpp src/renderer.cpp src/diagnostics.cpp src/updates.cpp
     src/resources.rc)
 target_include_directories(Nuvio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(WINDOCK_HAS_UPDATER)
@@ -70,7 +70,7 @@ set(dock_resource_dependencies
 set_source_files_properties(src/resources.rc PROPERTIES
     OBJECT_DEPENDS "${dock_resource_dependencies}")
 target_link_libraries(Nuvio PRIVATE dock_model dock_applications
-    user32 gdi32 ole32 shell32 advapi32 d2d1 dwrite windowscodecs psapi dwmapi shlwapi winhttp comctl32 uxtheme)
+    user32 gdi32 ole32 oleaut32 shell32 advapi32 d2d1 dwrite windowscodecs psapi dwmapi shlwapi winhttp comctl32 uxtheme uiautomationcore)
 target_compile_definitions(Nuvio PRIVATE
     UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_options(Nuvio PRIVATE /MANIFEST:NO)

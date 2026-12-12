@@ -35,7 +35,11 @@ public static class WinDockSettingsProbe {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder text, int n);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
-    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll", EntryPoint="GetDlgItem")] static extern IntPtr NativeGetDlgItem(IntPtr h, int id);
+    public static IntPtr GetDlgItem(IntPtr h, int id) {
+        IntPtr control = NativeGetDlgItem(h, id);
+        return control != IntPtr.Zero ? control : NativeGetDlgItem(NativeGetDlgItem(h, 367), id);
+    }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)] public static extern IntPtr SendText(IntPtr h, uint m, IntPtr w, string text);
@@ -102,8 +106,17 @@ public static class WinDockSettingsProbe {
     }
     public static int[] VisibleControls(IntPtr parent) {
         var result = new List<int>();
+        IntPtr viewport = NativeGetDlgItem(parent, 367);
+        Rect clip;
+        GetWindowRect(viewport, out clip);
         EnumChildWindows(parent, (h, extra) => {
-            if (GetParent(h) == parent && IsWindowVisible(h)) result.Add(GetDlgCtrlID(h));
+            int id = GetDlgCtrlID(h);
+            if (id == 366 || id == 367 || !IsWindowVisible(h)) return true;
+            if (GetParent(h) == parent) result.Add(id);
+            else if (GetParent(h) == viewport) {
+                Rect bounds;
+                if (GetWindowRect(h, out bounds) && bounds.Top >= clip.Top && bounds.Bottom <= clip.Bottom) result.Add(id);
+            }
             return true;
         }, IntPtr.Zero);
         return result.ToArray();
@@ -220,23 +233,23 @@ function Assert-PanelLayout($panel, [string]$stage) {
     [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,234), [ref]$title)
     [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,243), [ref]$footer)
     $previousBottom = 0
-    foreach ($id in @(200,201,206,207,208,205,204)) {
+    foreach ($id in @(200,201,202,206,207,208,205,204)) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
         Assert ($bounds.Right -lt $title.Left -and $bounds.Top -gt $previousBottom) "$stage navigation $id is not stacked in the left sidebar."
         $previousBottom = $bounds.Bottom
     }
-    foreach ($id in @(202,203,240)) {
+    foreach ($id in @(203,240)) {
         Assert ([WinDockSettingsProbe]::GetDlgItem($panel,$id) -eq [IntPtr]::Zero) "$stage still has a redundant navigation or close button ($id)."
     }
     $content = @()
     foreach ($id in [WinDockSettingsProbe]::VisibleControls($panel)) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
-        $toggles = @(213,245,248,250,265,280,300,330,353,371,381,383,384,386)
-        $captions = @(200,201,204,205,206,207,208,215,216,219,234,241,242,252,253,254,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385) + $toggles
+        $toggles = @(213,245,248,250,265,280,300,330,353,371,381,383,384,386,387,398,403)
+        $captions = @(200,201,202,204,205,206,207,208,215,216,219,234,241,242,252,253,254,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385,389,390,391,394) + $toggles
         if ($id -in $captions) {
-            $inset = if ($id -ge 200 -and $id -le 208) { 46 } elseif ($id -in $toggles) { 53 } elseif ($id -eq 219) { 32 } elseif ($id -in @(234,312)) { 0 } else { 2 }
+            $inset = if ($id -ge 200 -and $id -le 208) { 46 } elseif ($id -in $toggles) { 53 } elseif ($id -in @(219,394)) { 32 } elseif ($id -in @(234,312)) { 0 } else { 2 }
             $captionWidth = [WinDockSettingsProbe]::CaptionWidth([WinDockSettingsProbe]::GetDlgItem($panel,$id))
             Assert ($captionWidth -le $bounds.Right - $bounds.Left - $inset * $scale) "$stage caption $id is clipped in the compact layout."
         }
@@ -756,11 +769,11 @@ try {
     [void][WinDockSettingsProbe]::GetWindowText([WinDockSettingsProbe]::GetDlgItem($panel,245), $taskbarLabel, $taskbarLabel.Capacity)
     $expectedTaskbarLabel = if ($saved.Language -eq 1) { '自动隐藏 Windows 任务栏' } else { 'Automatically hide Windows taskbar' }
     Assert ($taskbarLabel.ToString() -eq $expectedTaskbarLabel) 'The taskbar option label does not match the saved language.'
-    foreach ($page in @(0,1,6,5,4)) {
+    foreach ($page in @(0,1,2,6,5,4)) {
         Click $panel (200 + $page)
         Assert-PanelLayout $panel "Page $page"
         Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,241)) -eq ($page -eq 1)) 'Reset appearance must only appear in Appearance.'
-        $visible = @(210,211,214,215,233,264,270)[$page]
+        $visible = @(210,211,396,215,233,264,270)[$page]
         Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel, $visible))) "Page $page control is not visible."
         if ($page -eq 1) { Assert-CombinedAppearance $panel }
         if ($page -eq 5) {
@@ -783,6 +796,43 @@ try {
         try { $image.Save((Join-Path $outputFolder "settings-page-$page.png"), [Drawing.Imaging.ImageFormat]::Png) }
         finally { $image.Dispose() }
     }
+    Click $panel 202
+    $statusBar = [WinDockSettingsProbe]::Find($process.Id, 'WinDock.StatusBar')
+    Assert ($statusBar -ne [IntPtr]::Zero) 'The top status bar is missing.'
+    foreach ($mode in 0..2) {
+        Click $panel (389 + $mode)
+        Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','StatusBarMaterial',-1,$config) -eq $mode) "Status bar material $mode was not saved."
+        Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','Material',$saved.Material,$config) -eq $saved.Material) 'Status bar material changed Dock material.'
+        Assert ([WinDockSettingsProbe]::IsWindowEnabled([WinDockSettingsProbe]::GetDlgItem($panel,396)) -eq ($mode -ne 0)) 'The status opacity slider does not follow the material.'
+    }
+    Track $panel 396 35 5
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','StatusBarOpacity',74,$config) -eq 74) 'Status bar opacity was saved before release.'
+    Track $panel 396 35 8
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','StatusBarOpacity',-1,$config) -eq 35) 'Status bar opacity was not saved on release.'
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','Opacity',$saved.Opacity,$config) -eq $saved.Opacity) 'Status bar opacity changed Dock opacity.'
+    $statusColor = [WinDockSettingsProbe]::GetDlgItem($panel,393)
+    [void](Send $statusColor 0x014e 2)
+    [void](Send $panel 0x0111 (393 -bor (1 -shl 16)) $statusColor.ToInt64())
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','StatusBarBackgroundColor',0,$config) -eq $presets[2]) 'Status bar theme color was not saved.'
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','BackgroundColor',$saved.BackgroundColor,$config) -eq $saved.BackgroundColor) 'Status bar theme color changed Dock color.'
+    [void][WinDockSettingsProbe]::PostMessage([WinDockSettingsProbe]::GetDlgItem($panel,394),0x00f5,[IntPtr]::Zero,[IntPtr]::Zero)
+    Wait-DockTestState { [WinDockSettingsProbe]::Find($process.Id,'#32770') -ne [IntPtr]::Zero } 'Status bar custom color dialog did not open.'
+    [void](Send ([WinDockSettingsProbe]::Find($process.Id,'#32770')) 0x0111 2)
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','StatusBarBackgroundColor',0,$config) -eq $presets[2]) 'Canceling the status bar color dialog changed its color.'
+    foreach ($enabled in @($false,$true)) {
+        Set-Check $panel 398 $enabled
+        Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','StatusBarTrayIcons',-1,$config) -eq [int]$enabled) 'Status bar tray visibility was not saved.'
+    }
+    Set-Check $panel 387 $false
+    Assert (![WinDockSettingsProbe]::IsWindowVisible($statusBar)) 'Disabling the status bar left its window visible.'
+    foreach ($id in @(389,390,391,393,394,396,398)) {
+        Assert (![WinDockSettingsProbe]::IsWindowEnabled([WinDockSettingsProbe]::GetDlgItem($panel,$id))) "Disabled status bar control $id is still active."
+    }
+    Set-Check $panel 387 $true
+    $statusBar = [WinDockSettingsProbe]::Find($process.Id, 'WinDock.StatusBar')
+    Assert ([WinDockSettingsProbe]::IsWindowVisible($statusBar)) 'Re-enabling the status bar did not restore its window.'
+    Track $panel 396 74
+    Click $panel 390
     Click $panel 201
     foreach ($mode in 0..2) {
         Click $panel (252 + $mode)
@@ -824,8 +874,8 @@ try {
     Assert ($windowTitle.ToString() -eq 'Nuvio 设置') 'Chinese did not update the settings window title.'
     Assert ($pageTitle.ToString() -eq '外观') 'Chinese did not update the current page.'
     Assert ($languageLabel.ToString() -eq '中文') 'The language selector label did not follow the selected language.'
-    $zhPageTitles = @('Dock','外观','背景','语言','帮助与关于','行为','固定应用','快捷搜索','剪贴板')
-    foreach ($page in @(0,1,6,7,8,5,4)) {
+    $zhPageTitles = @('Dock','外观','顶部状态栏','语言','帮助与关于','行为','固定应用','快捷搜索','剪贴板')
+    foreach ($page in @(0,1,2,6,7,8,5,4)) {
         Click $panel (200 + $page)
         Assert-PanelLayout $panel "Chinese page $page"
         Assert-ShortcutControls $panel $page 'zh'
@@ -862,7 +912,7 @@ try {
     $pageTitle.Clear() | Out-Null
     [void][WinDockSettingsProbe]::GetWindowText([WinDockSettingsProbe]::GetDlgItem($panel,234), $pageTitle, $pageTitle.Capacity)
     Assert ($pageTitle.ToString() -eq 'Appearance') 'English did not update the current page.'
-    foreach ($page in @(0,1,6,7,8,5,4)) {
+    foreach ($page in @(0,1,2,6,7,8,5,4)) {
         Click $panel (200 + $page)
         Assert-PanelLayout $panel "English page $page"
         Assert-ShortcutControls $panel $page 'en'

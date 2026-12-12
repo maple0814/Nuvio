@@ -8,6 +8,7 @@
 #include "installed_apps.hpp"
 #include "quick_search.hpp"
 #include "updates.hpp"
+#include "system_tray.hpp"
 
 #include <array>
 #include <atomic>
@@ -41,20 +42,40 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
     enum class HotkeyTarget { None, Dock, Search, Clipboard };
+    struct StatusBar {
+        App* app = nullptr;
+        HMONITOR monitor = nullptr;
+        HWND window = nullptr, tooltip = nullptr;
+        APPBARDATA appBar{};
+        RECT bounds{}, trayBounds{}, clockBounds{};
+        std::unique_ptr<glass::Session> glass;
+        std::unique_ptr<glass::LayeredSurface> surface;
+        std::vector<RECT> iconBounds;
+        int hovered = -1;
+        bool registered = false, trayHovered = false, fullscreen = false;
+    };
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK StatusBarWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK SettingsWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
-    LRESULT HandleStatusBarMessage(UINT message, WPARAM wparam, LPARAM lparam);
+    LRESULT HandleStatusBarMessage(StatusBar& bar, UINT message, WPARAM wparam, LPARAM lparam);
     void LoadSettings();
     void SaveSettings();
     void SetDockClock(bool enabled, bool onLeft, bool fullWeekday);
     void SetStatusBar(bool enabled);
     void CreateStatusBar();
     void DestroyStatusBar() noexcept;
-    bool RegisterStatusBarAppBar();
-    void ConfigureStatusBar(HMONITOR monitor);
-    void PaintStatusBar(HDC dc, const RECT& client);
+    void DestroyStatusBarWindow(StatusBar& bar) noexcept;
+    bool RegisterStatusBarAppBar(StatusBar& bar);
+    void ConfigureStatusBars();
+    void ConfigureStatusBar(StatusBar& bar);
+    void PaintStatusBar(StatusBar& bar, HDC dc, const RECT& client);
+    void ApplyStatusBarAppearance();
+    void InvalidateStatusBars();
+    void UpdateStatusBarIcons();
+    bool StatusBarIconEnabled(const SystemTrayIcon& icon) const;
+    void LayoutStatusBars();
+    void LayoutStatusBar(StatusBar& bar, std::size_t iconCount);
     void RecoverTaskbarOverride();
     void SetTaskbarAutoHide(bool enabled);
     void RestoreTaskbarState() noexcept;
@@ -84,6 +105,7 @@ private:
     void UpdateSettingsLanguage();
     void UpdateSettingsPage();
     void UpdateSettingsControls();
+    void UpdateTraySettings();
     void UpdatePinnedSettings(bool force = false);
     void UpdatePinnedSelection();
     void ManageSelectedPin(int direction);
@@ -111,7 +133,7 @@ private:
     void UpdateQuickSearchSettings();
     void ChooseQuickSearchDirectory();
     bool OpenSearchApplication(const LaunchEntry& entry, bool newInstance, DWORD& error);
-    bool ChooseBackgroundColor();
+    bool ChooseBackgroundColor(COLORREF& color);
     LRESULT HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     void SmokeTick();
     void FinishSmokeTest();
@@ -158,6 +180,7 @@ private:
     std::unique_ptr<glass::Session> settingsGlass_;
     std::vector<HWND> settingsPageControls_;
     std::vector<LaunchEntry> settingsPins_;
+    std::vector<SystemTrayIcon> settingsTrayIcons_;
     std::unique_ptr<ListIconCache> settingsIcons_;
     struct InstalledAppScan {
         std::atomic_bool finished = false;
@@ -188,14 +211,19 @@ private:
     bool followMouseMonitor_ = true, monitorInputRegistered_ = false;
     bool monitorCheckPending_ = false, edgeReveal_ = false;
     bool configuring_ = false;
+    bool initializing_ = true, closeRequested_ = false;
+    bool shuttingDown_ = false;
     UINT taskbarCreated_ = 0;
     HICON trayIcon_ = nullptr;
     bool trayIconAdded_ = false, trayIconVersion4_ = false;
-    HWND statusBarWindow_ = nullptr;
-    APPBARDATA statusBarAppBar_{};
-    RECT statusBarRect_{};
-    RECT statusBarTrayBounds_{};
-    bool statusBarAppBarRegistered_ = false, statusBarTrayHovered_ = false;
+    std::vector<std::unique_ptr<StatusBar>> statusBars_;
+    bool configuringStatusBars_ = false;
+    SYSTEMTIME statusBarTime_{};
+    std::unique_ptr<SystemTray> systemTray_;
+    std::vector<SystemTrayIcon> statusBarIcons_;
+    DockAppearance statusBarAppearance_{};
+    bool showStatusBarTray_ = true;
+    bool showStatusBarIcon_ = true;
     std::vector<std::pair<std::wstring, std::wstring>> monitors_;
     std::optional<LaunchEntry> dragEntry_;
     std::vector<LaunchEntry> dragOriginalPins_;

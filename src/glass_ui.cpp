@@ -374,6 +374,40 @@ D2D1_COLOR_F Color(COLORREF color, float alpha) {
 }
 D2D1_COLOR_F Alpha(D2D1_COLOR_F color, float alpha) { color.a = alpha; return color; }
 
+LayeredSurface::LayeredSurface(SIZE size) : size_(size) {
+    if (size.cx <= 0 || size.cy <= 0) throw std::runtime_error("Invalid layered surface size");
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = size.cx;
+    info.bmiHeader.biHeight = -size.cy;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    dc_ = CreateCompatibleDC(nullptr);
+    if (!dc_) throw std::runtime_error("Layered surface DC creation failed");
+    void* pixels = nullptr;
+    bitmap_ = CreateDIBSection(dc_, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    if (!bitmap_) {
+        DeleteDC(dc_);
+        throw std::runtime_error("Layered surface bitmap creation failed");
+    }
+    previous_ = SelectObject(dc_, bitmap_);
+}
+LayeredSurface::~LayeredSurface() {
+    if (previous_) SelectObject(dc_, previous_);
+    if (bitmap_) DeleteObject(bitmap_);
+    if (dc_) DeleteDC(dc_);
+}
+void LayeredSurface::Present(HWND window) {
+    RECT bounds{};
+    if (!IsWindow(window) || !GetWindowRect(window, &bounds)) return;
+    POINT destination{bounds.left, bounds.top}, source{};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    if (!UpdateLayeredWindow(window, nullptr, &destination, &size_, dc_, &source, 0, &blend, ULW_ALPHA)) {
+        throw std::runtime_error("Layered surface presentation failed");
+    }
+}
+
 Canvas::Canvas(HDC destination, RECT rectangle, UINT dpi) :
     scale_(static_cast<float>(dpi) / 96) {
     auto& r = Graphics();
@@ -390,6 +424,20 @@ void Canvas::Translate(float x, float y) {
 void Canvas::Clear(D2D1_COLOR_F color) { Graphics().target->Clear(color); }
 void Canvas::Fill(D2D1_RECT_F rectangle, D2D1_COLOR_F color) {
     auto& r = Graphics(); r.brush->SetColor(color); r.target->FillRectangle(rectangle, r.brush.Get());
+}
+void Canvas::Shelf(D2D1_RECT_F rectangle, const DockAppearance& appearance) {
+    auto& r = Graphics();
+    const auto stops = ShelfGradient(appearance);
+    ComPtr<ID2D1GradientStopCollection> collection;
+    ComPtr<ID2D1LinearGradientBrush> brush;
+    Check(r.target->CreateGradientStopCollection(stops.data(), static_cast<UINT32>(stops.size()),
+        collection.GetAddressOf()), "UI shelf gradient");
+    Check(r.target->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
+        D2D1::Point2F(0, rectangle.top), D2D1::Point2F(0, rectangle.bottom)),
+        collection.Get(), brush.GetAddressOf()), "UI shelf brush");
+    brush->SetOpacity(appearance.material == Material::Solid ? 1.0f : appearance.opacity / 100.0f *
+        (appearance.material == Material::Clear ? 0.7f : 1.0f));
+    r.target->FillRectangle(rectangle, brush.Get());
 }
 void Canvas::Round(D2D1_RECT_F rectangle, float radius, D2D1_COLOR_F color) {
     auto& r = Graphics(); r.brush->SetColor(color);
@@ -480,9 +528,12 @@ bool TransparencyEnabled() {
     return composition && transparency && !settingsTheme::highContrast;
 }
 void ApplyBackdrop(HWND window, bool allowGlass) {
+    ApplyBackdrop(window, allowGlass ? material : Material::Solid);
+}
+void ApplyBackdrop(HWND window, Material windowMaterial) {
     settingsTheme::RefreshPalette();
     bool enabled = false;
-    if (allowGlass && material != Material::Solid && TransparencyEnabled()) {
+    if (windowMaterial != Material::Solid && TransparencyEnabled()) {
         const auto backdrop = DWMSBT_TRANSIENTWINDOW;
         const MARGINS margins{-1, -1, -1, -1};
         enabled = SUCCEEDED(DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop))) &&
@@ -498,7 +549,7 @@ void ApplyBackdrop(HWND window, bool allowGlass) {
     DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
     const BOOL dark = FALSE;
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-    const COLORREF caption = allowGlass ? settingsTheme::caption : settingsTheme::panelSidebar;
+    const COLORREF caption = windowMaterial != Material::Solid ? settingsTheme::caption : settingsTheme::panelSidebar;
     DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
     if (enabled) SetPropW(window, backdropProperty, reinterpret_cast<HANDLE>(1));
     else RemovePropW(window, backdropProperty);

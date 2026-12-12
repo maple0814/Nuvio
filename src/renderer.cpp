@@ -85,22 +85,26 @@ void Renderer::SetAppearance(const DockAppearance& appearance) {
     }
 }
 
-void Renderer::RebuildShelfBrush() {
-    if (!target_) return;
-    const float red = Channel(appearance_.background, 0);
-    const float green = Channel(appearance_.background, 8);
-    const float blue = Channel(appearance_.background, 16);
-    const bool solid = appearance_.material == Material::Solid;
-    const D2D1_GRADIENT_STOP stops[] = {
+std::array<D2D1_GRADIENT_STOP, 3> ShelfGradient(const DockAppearance& appearance) {
+    const float red = Channel(appearance.background, 0);
+    const float green = Channel(appearance.background, 8);
+    const float blue = Channel(appearance.background, 16);
+    const bool solid = appearance.material == Material::Solid;
+    return {{
         {0.0f, D2D1::ColorF(Tint(solid ? red : red * 0.82f + 0.18f, solid ? 1.0f : 1.15f),
                             Tint(solid ? green : green * 0.82f + 0.18f, solid ? 1.0f : 1.15f),
                             Tint(solid ? blue : blue * 0.82f + 0.18f, solid ? 1.0f : 1.15f))},
         {0.40f, D2D1::ColorF(Tint(red, solid ? 1.0f : 1.04f), Tint(green, solid ? 1.0f : 1.04f), Tint(blue, solid ? 1.0f : 1.04f))},
         {1.0f, D2D1::ColorF(Tint(red, solid ? 1.0f : 0.88f), Tint(green, solid ? 1.0f : 0.88f), Tint(blue, solid ? 1.0f : 0.88f))}
-    };
+    }};
+}
+
+void Renderer::RebuildShelfBrush() {
+    if (!target_) return;
+    const auto stops = ShelfGradient(appearance_);
     shelfBrush_.Reset();
     shelfStops_.Reset();
-    Check(target_->CreateGradientStopCollection(stops, 3, shelfStops_.GetAddressOf()), "Gradient stops");
+    Check(target_->CreateGradientStopCollection(stops.data(), static_cast<UINT32>(stops.size()), shelfStops_.GetAddressOf()), "Gradient stops");
     Check(target_->CreateLinearGradientBrush(
         D2D1::LinearGradientBrushProperties(D2D1::Point2F(), D2D1::Point2F(0, 1)),
         shelfStops_.Get(), shelfBrush_.GetAddressOf()), "Gradient brush");

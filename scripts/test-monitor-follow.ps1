@@ -13,9 +13,15 @@ using System.Text;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class MonitorProbe {
+    public delegate bool EnumWindow(IntPtr window, IntPtr parameter);
     public delegate bool EnumMonitor(IntPtr monitor,IntPtr dc,IntPtr rect,IntPtr parameter);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X,Y; }
+    [StructLayout(LayoutKind.Sequential)] public struct GuiThreadInfo {
+        public uint Size, Flags;
+        public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public Rect CaretBounds;
+    }
     [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] public struct MonitorInfo {
         public int Size; public Rect Bounds,Work; public uint Flags;
         [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string Device;
@@ -24,6 +30,18 @@ public static class MonitorProbe {
     [StructLayout(LayoutKind.Sequential)] struct MouseInput { public int X,Y; public uint Data,Flags,Time; public UIntPtr Extra; }
     [StructLayout(LayoutKind.Sequential)] struct Input { public uint Type; public MouseInput Mouse; }
     [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc,IntPtr clip,EnumMonitor callback,IntPtr param);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindow callback,IntPtr parameter);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window,StringBuilder name,int count);
+    public static IntPtr[] StatusBars(int process) {
+        var windows=new List<IntPtr>();
+        EnumWindows((window,parameter)=>{
+            uint owner; GetWindowThreadProcessId(window,out owner);
+            var name=new StringBuilder(128); GetClassName(window,name,name.Capacity);
+            if(owner==process && name.ToString()=="WinDock.StatusBar") windows.Add(window);
+            return true;
+        },IntPtr.Zero);
+        return windows.ToArray();
+    }
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
     public static Display[] Displays() {
         var result=new List<Display>();
@@ -45,6 +63,14 @@ public static class MonitorProbe {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
     public static IntPtr Find(string cls) { return FindWindow(cls,null); }
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint process);
+    [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread,ref GuiThreadInfo info);
+    public static IntPtr CapturedWindow(IntPtr window) {
+        uint process;
+        uint thread=GetWindowThreadProcessId(window,out process);
+        var info=new GuiThreadInfo {Size=(uint)Marshal.SizeOf(typeof(GuiThreadInfo))};
+        if(!GetGUIThreadInfo(thread,ref info)) throw new Exception("Could not query Dock mouse capture.");
+        return info.Capture;
+    }
     public static bool OwnedBy(IntPtr h,int process) { uint owner; GetWindowThreadProcessId(h,out owner); return owner==process; }
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window,int id);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
@@ -145,6 +171,15 @@ function Assert-Display($display,[string]$stage,[switch]$WaitForMove) {
     Assert ($r.Bottom -eq $display.Info.Work.Bottom) "${stage}: Dock is not bottom-aligned to the destination work area."
     Assert ([Math]::Abs(($r.Left+$r.Right)-($display.Info.Work.Left+$display.Info.Work.Right)) -le 1) "${stage}: Dock is not centered."
     $script:observedDpi[$display.Info.Device]=[MonitorProbe]::GetDpiForWindow($script:main)
+    $bars=@([MonitorProbe]::StatusBars($script:process.Id))
+    Assert ($bars.Count -eq $displays.Count) "${stage}: status bar count does not match the display count."
+    foreach ($screen in $displays) {
+        $matching=@($bars | Where-Object { [MonitorProbe]::MonitorFromWindow($_,2) -eq $screen.Handle })
+        Assert ($matching.Count -eq 1) "${stage}: a display lost its status bar while Dock moved."
+        $bounds=[MonitorProbe+Rect]::new(); [void][MonitorProbe]::GetWindowRect($matching[0],[ref]$bounds)
+        Assert ($bounds.Left -eq $screen.Info.Bounds.Left -and $bounds.Right -eq $screen.Info.Bounds.Right -and
+            $bounds.Top -eq $screen.Info.Bounds.Top) "${stage}: a status bar moved off its display."
+    }
 }
 function Capture([string]$name,$window=$script:main) {
     $r=[MonitorProbe+Rect]::new(); [void][MonitorProbe]::GetWindowRect($window,[ref]$r)
@@ -283,8 +318,13 @@ try {
     Assert-Display $primary 'menu dismissed'
     $r=[MonitorProbe+Rect]::new(); [void][MonitorProbe]::GetWindowRect($main,[ref]$r)
     $scale=[MonitorProbe]::GetDpiForWindow($main)/96.0
-    $x=[int](($r.Right-$r.Left)/2); $y=[int](($r.Bottom-$r.Top)-49*$scale)
-    [void](Send $main 0x201 1 (($x -band 0xffff) -bor (($y -band 0xffff) -shl 16)))
+    $y=[int](($r.Bottom-$r.Top)-49*$scale)
+    # Find a draggable icon since the row center can land in a gap or on a protected shortcut.
+    for($x=0;$x -lt $r.Right-$r.Left;$x += [Math]::Max(1,[int](8*$scale))) {
+        [void](Send $main 0x201 1 (($x -band 0xffff) -bor (($y -band 0xffff) -shl 16)))
+        if([MonitorProbe]::CapturedWindow($main) -eq $main) { break }
+    }
+    Assert ([MonitorProbe]::CapturedWindow($main) -eq $main) 'The draggable Dock icon did not capture the mouse.'
     Move-Edge $other; Start-Sleep -Milliseconds 350
     Assert-Display $primary 'Dock capture guard'
     [void](Send $main 0x1f)
@@ -296,9 +336,14 @@ try {
     Wait-DockTestState { [MonitorProbe]::GetForegroundWindow() -eq $fixture } 'The fullscreen fixture did not receive focus.'
     Move-Edge $other
     Wait-DockTestState { [MonitorProbe]::GetProp($main,'WinDock.TestMonitorEdge').ToInt32() -eq 3 } 'Dock did not detect the fullscreen destination.'
+    $fullscreenBar=@([MonitorProbe]::StatusBars($process.Id) | Where-Object { [MonitorProbe]::MonitorFromWindow($_,2) -eq $other.Handle })[0]
+    $desktopBar=@([MonitorProbe]::StatusBars($process.Id) | Where-Object { [MonitorProbe]::MonitorFromWindow($_,2) -eq $primary.Handle })[0]
+    Wait-DockTestState { ![MonitorProbe]::IsWindowVisible($fullscreenBar) } 'The fullscreen display status bar did not hide.'
+    Assert ([MonitorProbe]::IsWindowVisible($desktopBar)) 'Fullscreen on another display hid the desktop status bar.'
     Assert-Display $primary 'fullscreen destination guard'
     $fullscreenResult='activated destination fixture passed'
     [void][MonitorProbe]::DestroyWindow($fixture); $fixture=[IntPtr]::Zero
+    Wait-DockTestState { [MonitorProbe]::IsWindowVisible($fullscreenBar) } 'The status bar did not return after fullscreen exited.'
     Move-Interior $primary; Move-Edge $other
     Assert-Display $other 'fullscreen exited' -WaitForMove
     Move-Interior $other

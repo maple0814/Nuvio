@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <tuple>
+#include <array>
 
 namespace dock {
 
@@ -76,6 +77,8 @@ struct DockAppearance {
     COLORREF background = RGB(220, 226, 236);
     Material material = Material::Frosted;
 };
+
+std::array<D2D1_GRADIENT_STOP, 3> ShelfGradient(const DockAppearance& appearance);
 
 class Renderer {
 public:

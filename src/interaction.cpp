@@ -53,11 +53,17 @@ bool App::FullscreenOnMonitor(HMONITOR target) const {
 
 void App::UpdateFullscreen() {
     if (options_.smokeTest || !window_) return;
+    for (auto& bar : statusBars_) {
+        const bool hidden = FullscreenOnMonitor(bar->monitor);
+        if (bar->fullscreen != hidden) {
+            bar->fullscreen = hidden;
+            ShowWindow(bar->window, hidden ? SW_HIDE : SW_SHOWNOACTIVATE);
+        }
+    }
     const bool fullscreen = FullscreenOnMonitor(SelectedMonitor());
     if (fullscreen_ == fullscreen) return;
     fullscreen_ = fullscreen;
     ShowWindow(window_, fullscreen ? SW_HIDE : SW_SHOWNOACTIVATE);
-    if (statusBarWindow_) ShowWindow(statusBarWindow_, fullscreen ? SW_HIDE : SW_SHOWNOACTIVATE);
     if (fullscreen) {
         EndDrag(true);
         MouseLeave();

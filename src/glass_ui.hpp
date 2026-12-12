@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-namespace dock { struct IconImage; }
+namespace dock { struct IconImage; struct DockAppearance; }
 
 namespace dock::glass {
 class Session {
@@ -21,6 +21,22 @@ public:
 };
 
 enum class Font { Body, Small, Title, Emphasis, Compact, Heading, Section, Detail, Result, Count };
+class LayeredSurface {
+public:
+    explicit LayeredSurface(SIZE size);
+    ~LayeredSurface();
+    LayeredSurface(const LayeredSurface&) = delete;
+    LayeredSurface& operator=(const LayeredSurface&) = delete;
+    HDC Dc() const { return dc_; }
+    SIZE Size() const { return size_; }
+    void Present(HWND window);
+private:
+    SIZE size_;
+    HDC dc_ = nullptr;
+    HBITMAP bitmap_ = nullptr;
+    HGDIOBJ previous_ = nullptr;
+};
+
 class Canvas {
 public:
     Canvas(HDC destination, RECT rectangle, UINT dpi);
@@ -30,6 +46,7 @@ public:
     void Translate(float x, float y);
     void Clear(D2D1_COLOR_F color);
     void Fill(D2D1_RECT_F rectangle, D2D1_COLOR_F color);
+    void Shelf(D2D1_RECT_F rectangle, const DockAppearance& appearance);
     void Round(D2D1_RECT_F rectangle, float radius, D2D1_COLOR_F fill);
     void Rim(D2D1_RECT_F rectangle, float radius, D2D1_COLOR_F color, float thickness = 1);
     void Line(float x1, float y1, float x2, float y2, D2D1_COLOR_F color, float thickness = 1);
@@ -48,6 +65,7 @@ D2D1_COLOR_F Color(COLORREF color, float alpha = 1);
 D2D1_COLOR_F Alpha(D2D1_COLOR_F color, float alpha);
 bool TransparencyEnabled();
 void ApplyBackdrop(HWND window, bool allowGlass = true);
+void ApplyBackdrop(HWND window, Material material);
 bool HasBackdrop(HWND window);
 void SetMaterial(Material material);
 float SurfaceAlpha(HWND window, float alpha);
