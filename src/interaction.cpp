@@ -65,6 +65,7 @@ void App::UpdateFullscreen() {
     fullscreen_ = fullscreen;
     ShowWindow(window_, fullscreen ? SW_HIDE : SW_SHOWNOACTIVATE);
     if (fullscreen) {
+        UpdateAttentionTimer();
         EndDrag(true);
         MouseLeave();
         SetPropW(window_, L"WinDock.FullscreenHidden", reinterpret_cast<HANDLE>(1));

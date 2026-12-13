@@ -286,19 +286,16 @@ try {
     Click 300
     Assert ([MonitorProbe]::GetPrivateProfileInt('Dock','FollowMouseMonitor',-1,$config) -eq 1) 'On preference was not saved.'
     Click 200; Click 213; Close-Panel
-    Move-Interior $primary; Start-Sleep -Milliseconds 1600
-    $hidden=Capture 'primary-hidden'
-    Assert ($hidden -lt 300) "Auto-hide did not settle before reveal: $hidden colored pixels."
-    Move-Edge $other; Start-Sleep -Milliseconds 550
-    Assert-Display $other 'auto-hide migration'
-    $revealed=Capture 'secondary-revealed'
-    Assert ($revealed -gt 1000) 'Auto-hidden Dock did not reveal on the destination.'
+    Move-Interior $primary
+    Wait-Hidden 'primary-hidden'
+    Move-Edge $other
+    Assert-Display $other 'auto-hide migration' -WaitForMove
+    Wait-DockTestState { (Capture 'secondary-revealed') -gt 1000 } 'Auto-hidden Dock did not reveal on the destination.'
     Start-Sleep -Milliseconds 1200
     Assert ((Capture 'secondary-edge-held') -gt 1000) 'Dock hid while the pointer was held at the bottom edge.'
     Open-Behavior; Click 300; Close-Panel
-    Start-Sleep -Milliseconds 1600
+    Wait-Hidden 'disabled-auto-hidden'
     Assert-Display $primary 'disable while edge-held'
-    Assert ((Capture 'disabled-auto-hidden') -lt 300) 'Disabling follow while edge-held left the Dock stuck open.'
     Open-Behavior; Click 300; Close-Panel
     Move-Interior $primary; Move-Edge $other
     Assert-Display $other 're-enable while auto-hidden' -WaitForMove

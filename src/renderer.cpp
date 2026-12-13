@@ -507,7 +507,8 @@ void Renderer::EnsureClockFormats() {
 void Renderer::Draw(HWND window, const POINT& origin, const Layout& layout,
     std::optional<std::size_t> label, std::optional<std::size_t> bouncing,
     float bounceOffset, float hidden, std::optional<std::size_t> dragged, std::wstring_view dragHint,
-    bool fadeDragged, std::optional<float> insertionX, std::wstring_view clockTime, std::wstring_view clockWeekday) {
+    bool fadeDragged, std::optional<float> insertionX, std::wstring_view clockTime, std::wstring_view clockWeekday,
+    const std::vector<std::size_t>& attentionItems, bool attentionPulse) {
     const bool drawClock = !clockTime.empty() && !clockWeekday.empty() && layout.clock.right > layout.clock.left;
     if (drawClock) EnsureClockFormats();
     target_->BeginDraw();
@@ -596,6 +597,17 @@ void Renderer::Draw(HWND window, const POINT& origin, const Layout& layout,
                 brush_->SetColor(highContrast_ ? contrastInk : darkBackground ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f) : theme::runningDot);
                 target_->FillEllipse(D2D1::Ellipse(D2D1::Point2F((rect.left + rect.right) * 0.5f,
                     layout.slots[i].bounds.bottom + 7.0f), 1.8f, 1.8f), brush_.Get());
+            }
+            if (std::find(attentionItems.begin(), attentionItems.end(), i) != attentionItems.end()) {
+                const auto center = D2D1::Point2F(rect.right - 5.0f, rect.top + 5.0f);
+                if (attentionPulse) {
+                    brush_->SetColor(D2D1::ColorF(1.0f, 0.22f, 0.16f, 0.28f));
+                    target_->FillEllipse(D2D1::Ellipse(center, 7.0f, 7.0f), brush_.Get());
+                }
+                brush_->SetColor(D2D1::ColorF(1.0f, 0.22f, 0.16f, attentionPulse ? 1.0f : 0.32f));
+                target_->FillEllipse(D2D1::Ellipse(center, 4.2f, 4.2f), brush_.Get());
+                brush_->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, attentionPulse ? 0.95f : 0.45f));
+                target_->DrawEllipse(D2D1::Ellipse(center, 4.2f, 4.2f), brush_.Get(), 1.0f);
             }
         }
         if (drawClock) {

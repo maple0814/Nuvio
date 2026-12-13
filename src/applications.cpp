@@ -586,31 +586,48 @@ bool ShowDesktop(DWORD& error) {
 
 thread_local HWND WindowEvents::receiver_ = nullptr;
 thread_local UINT WindowEvents::message_ = 0;
+thread_local UINT WindowEvents::attentionMessage_ = 0;
+thread_local UINT WindowEvents::shellMessage_ = 0;
 thread_local bool WindowEvents::posted_ = false;
 thread_local bool WindowEvents::refreshNeeded_ = false;
 WindowEvents::~WindowEvents() { Stop(); }
-void WindowEvents::Start(HWND receiver, UINT message) {
+void WindowEvents::Start(HWND receiver, UINT message, UINT attentionMessage) {
     Stop();
-    hooks_.reserve(5);
+    hooks_.reserve(7);
     receiver_ = receiver;
     message_ = message;
+    attentionMessage_ = attentionMessage;
+    const UINT shell = RegisterWindowMessageW(L"SHELLHOOK");
+    if (shell && RegisterShellHookWindow(receiver)) shellMessage_ = shell;
+    else OutputDebugStringW(L"Nuvio could not register for Shell window flash notifications.\n");
     for (const auto range : {std::pair{EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE},
         std::pair{EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED},
         std::pair{EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND},
         std::pair{EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND},
+        std::pair{EVENT_SYSTEM_ALERT, EVENT_SYSTEM_ALERT},
+        std::pair{EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE},
         std::pair{EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE}}) {
+        const DWORD flags = WINEVENT_OUTOFCONTEXT | (range.first == EVENT_SYSTEM_FOREGROUND ? 0 : WINEVENT_SKIPOWNPROCESS);
         const auto hook = SetWinEventHook(range.first, range.second, nullptr, OnEvent, 0, 0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            flags);
         if (!hook) { Stop(); throw std::runtime_error("Window event hook creation failed"); }
         hooks_.push_back(hook);
     }
 }
 void WindowEvents::Stop() {
+    if (shellMessage_) DeregisterShellHookWindow(receiver_);
+    shellMessage_ = 0;
     for (const auto hook : hooks_) UnhookWinEvent(hook);
     hooks_.clear();
     receiver_ = nullptr;
+    attentionMessage_ = 0;
     posted_ = false;
     refreshNeeded_ = false;
+}
+bool WindowEvents::DispatchShell(UINT message, WPARAM event, LPARAM window) {
+    if (!shellMessage_ || message != shellMessage_) return false;
+    if (event == HSHELL_FLASH && window) PostMessageW(receiver_, attentionMessage_, HSHELL_FLASH, window);
+    return true;
 }
 bool WindowEvents::Acknowledge() {
     posted_ = false;
@@ -619,8 +636,12 @@ bool WindowEvents::Acknowledge() {
 void CALLBACK WindowEvents::OnEvent(HWINEVENTHOOK, DWORD event, HWND window,
     LONG object, LONG child, DWORD, DWORD) {
     if (!window || !receiver_) return;
+    if (event == EVENT_SYSTEM_ALERT) {
+        PostMessageW(receiver_, attentionMessage_, 0, reinterpret_cast<LPARAM>(window));
+        return;
+    }
     if (event >= EVENT_OBJECT_DESTROY && (object != OBJID_WINDOW || child != CHILDID_SELF)) return;
-    if (event == EVENT_OBJECT_LOCATIONCHANGE && window != GetForegroundWindow()) return;
+    if ((event == EVENT_OBJECT_LOCATIONCHANGE || event == EVENT_OBJECT_NAMECHANGE) && window != GetForegroundWindow()) return;
     // Child-control layout changes cannot alter the Dock's app list or fullscreen state.
     if (event >= EVENT_OBJECT_DESTROY) {
         const HWND root = GetAncestor(window, GA_ROOT);
@@ -631,7 +652,7 @@ void CALLBACK WindowEvents::OnEvent(HWINEVENTHOOK, DWORD event, HWND window,
             if (GetWindow(window, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) return;
         }
     }
-    refreshNeeded_ |= event != EVENT_OBJECT_LOCATIONCHANGE;
+    refreshNeeded_ |= event != EVENT_OBJECT_LOCATIONCHANGE && event != EVENT_OBJECT_NAMECHANGE;
     if (!posted_) posted_ = PostMessageW(receiver_, message_, 0, 0) != FALSE;
 }
 } // namespace dock

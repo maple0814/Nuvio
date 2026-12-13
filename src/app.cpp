@@ -28,6 +28,7 @@ constexpr UINT_PTR monitorPositionTimer = 8;
 constexpr UINT_PTR updateTimer = 9;
 constexpr UINT_PTR dockClockTimer = 10;
 constexpr UINT_PTR statusBarTimer = 11;
+constexpr UINT_PTR attentionTimer = 12;
 constexpr UINT updateIntervalMs = 24 * 60 * 60 * 1000;
 constexpr float dockClockWidth = 128.0f;
 constexpr UINT applicationChanged = WM_APP + 1;
@@ -905,7 +906,7 @@ int App::Run(HINSTANCE instance) {
     renderer_.Initialize(window_);
     renderer_.SetAppearance(appearance_);
     if (!options_.smokeTest || options_.trackApplications) {
-        windowEvents_.Start(window_, applicationChanged);
+        windowEvents_.Start(window_, applicationChanged, applicationAttentionMessage);
         RefreshRecycleBin();
         WatchRecycleBin();
         RefreshApplications();
@@ -916,7 +917,7 @@ int App::Run(HINSTANCE instance) {
     UpdateFullscreen();
     animatedPointerX_ = pointerX_ = frameWidth_ * 0.5f;
     Render();
-    ShowWindow(window_, SW_SHOWNOACTIVATE);
+    if (!fullscreen_) ShowWindow(window_, SW_SHOWNOACTIVATE);
     if (!UpdateTrayIcon()) OutputDebugStringW(L"Nuvio could not add its notification icon.\n");
     if (!ConfigureMonitorInput(followMouseMonitor_)) {
         followMouseMonitor_ = false;
@@ -1055,6 +1056,11 @@ void App::UpdateSelection() {
 
 void App::Render() {
     if (shuttingDown_ || !window_ || configuring_ || pixelWidth_ <= 0 || pixelHeight_ <= 0) return;
+    if (!attentionItems_.empty()) {
+        // The timer is suspended while hidden. Discard expired pulses before the first visible frame.
+        if (!attentionTimerActive_) ExpireAttention();
+        UpdateAttentionTimer();
+    }
     const auto started = Clock::now();
     layout_ = ComputeLayout(icons_.size(), metrics_, frameWidth_, frameHeight_,
         animatedPointerX_, hover_, hidden_);
@@ -1106,7 +1112,8 @@ void App::Render() {
         FormatDockClock(language_, dockClockFullWeekday_, clockTime, clockDateWeekday);
     }
     renderer_.Draw(window_, origin_, layout_, label_, bouncing_, bounce, hidden_, dragged, dragHint,
-        dragSourcePinned_ && dragRemove_, insertionX, clockTime, clockDateWeekday);
+        dragSourcePinned_ && dragRemove_, insertionX, clockTime, clockDateWeekday, attentionItems_,
+        !motionEnabled_ || (GetTickCount64() / 500) % 2 == 0);
     SetPropW(window_, L"WinDock.ItemCount", reinterpret_cast<HANDLE>(icons_.size()));
     ++frameCount_;
     const double milliseconds = std::chrono::duration<double, std::milli>(Clock::now() - started).count();
@@ -1212,9 +1219,59 @@ void App::StartBounce(std::size_t index) {
     EnsureAnimation();
 }
 
+bool App::HasAttention(const DockItem& item) const {
+    return std::any_of(item.windows.begin(), item.windows.end(), [this](const AppWindow& window) {
+        return std::any_of(attentionWindows_.begin(), attentionWindows_.end(), [&](const AttentionWindow& attention) {
+            return attention.handle == window.handle && attention.processId == window.processId;
+        });
+    });
+}
+
+void App::UpdateAttentionItems() {
+    attentionItems_.clear();
+    for (std::size_t index = 0; index < items_.size(); ++index) {
+        if (HasAttention(items_[index])) attentionItems_.push_back(index);
+    }
+    UpdateAttentionTimer();
+}
+
+bool App::ExpireAttention() {
+    const auto now = GetTickCount64();
+    const auto expired = std::erase_if(attentionWindows_, [now](const auto& item) {
+        return item.expires && item.expires <= now;
+    });
+    if (expired) UpdateAttentionItems();
+    return expired != 0;
+}
+
+void App::UpdateAttentionTimer() {
+    if (!window_) return;
+    const bool needed = !attentionItems_.empty() && !options_.smokeTest && !fullscreen_ && hidden_ < 0.999f &&
+        (motionEnabled_ || std::any_of(attentionWindows_.begin(), attentionWindows_.end(), [](const auto& item) { return item.expires; }));
+    if (needed && !attentionTimerActive_) {
+        if (!SetTimer(window_, attentionTimer, 500, nullptr)) {
+            throw std::runtime_error("Application attention timer failed");
+        }
+        attentionTimerActive_ = true;
+    } else if (!needed && attentionTimerActive_) {
+        KillTimer(window_, attentionTimer);
+        attentionTimerActive_ = false;
+    }
+}
+
 void App::RefreshApplications() {
     if (options_.smokeTest && !options_.trackApplications) return;
     auto windows = EnumerateAppWindows();
+    const HWND foreground = GetForegroundWindow();
+    const HWND foregroundRoot = foreground ? GetAncestor(foreground, GA_ROOTOWNER) : nullptr;
+    std::erase_if(attentionWindows_, [&](const AttentionWindow& attention) {
+        DWORD processId = 0;
+        if (attention.expires && attention.expires <= GetTickCount64()) return true;
+        if (!IsWindow(attention.handle)) return true;
+        GetWindowThreadProcessId(attention.handle, &processId);
+        if (processId != attention.processId) return true;
+        return attention.handle == foreground || attention.handle == foregroundRoot;
+    });
     struct ExistingIdentity { std::wstring appId, executable; };
     std::vector<ExistingIdentity> existing;
     existing.reserve(items_.size());
@@ -1278,9 +1335,14 @@ void App::RefreshApplications() {
     const auto oldOrigin = origin_;
     const auto oldScale = scale_;
     items_ = std::move(next);
+    const auto previousAttentionItems = attentionItems_;
+    UpdateAttentionItems();
     if (quickSearch_) quickSearch_->UpdateSources(pins_);
     UpdatePinnedSettings();
-    if (icons == icons_ && separators == separatorsBefore_) return;
+    if (icons == icons_ && separators == separatorsBefore_) {
+        if (previousAttentionItems != attentionItems_) Render();
+        return;
+    }
     icons_ = std::move(icons);
     separatorsBefore_ = separators;
     if (!sameOrder) {
@@ -1753,6 +1815,30 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
         UpdateVersionControls();
         return 0;
     }
+    if (WindowEvents::DispatchShell(message, wparam, lparam)) return 0;
+    if (message == applicationAttentionMessage) {
+        HWND target = reinterpret_cast<HWND>(lparam);
+        if (!IsWindow(target)) return 0;
+        if (const HWND root = GetAncestor(target, GA_ROOTOWNER)) target = root;
+        DWORD processId = 0;
+        GetWindowThreadProcessId(target, &processId);
+        if (!processId || processId == GetCurrentProcessId()) return 0;
+        const HWND foreground = GetForegroundWindow();
+        if (foreground == target || GetAncestor(foreground, GA_ROOTOWNER) == target) return 0;
+        const auto existing = std::find_if(attentionWindows_.begin(), attentionWindows_.end(), [&](const AttentionWindow& item) {
+            return item.handle == target && item.processId == processId;
+        });
+        // Explorer also sends HSHELL_FLASH for the final toggle. Let the pulse expire after the last event.
+        const auto expires = wparam == HSHELL_FLASH ? GetTickCount64() + 3000 : 0;
+        if (existing != attentionWindows_.end()) {
+            if (existing->expires) existing->expires = expires;
+            return 0;
+        }
+        attentionWindows_.push_back({target, processId, expires});
+        UpdateAttentionItems();
+        if (!fullscreen_ && hidden_ < 0.999f) Render();
+        return 0;
+    }
     if (message == taskbarCreated_ && taskbarCreated_) {
         if (!UpdateTrayIcon(true)) OutputDebugStringW(L"Nuvio could not restore its notification icon.\n");
         if (systemTray_) systemTray_->Refresh();
@@ -1924,6 +2010,9 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
                 refreshPending_ = false;
                 RefreshApplications();
             }
+        } else if (wparam == attentionTimer) {
+            const bool expired = ExpireAttention();
+            if ((motionEnabled_ || expired) && !fullscreen_ && hidden_ < 0.999f) Render();
         } else if (wparam == monitorEdgeTimer) {
             CheckMonitorEdge(true);
         } else if (wparam == monitorPositionTimer) {

@@ -29,6 +29,7 @@ public static class InteractionProbe {
     [DllImport("user32.dll")] public static extern uint GetMenuState(IntPtr menu,uint position,uint flags);
     [DllImport("user32.dll")] public static extern bool GetMenuItemRect(IntPtr window,IntPtr menu,uint position,out Rect rect);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
@@ -138,7 +139,14 @@ function Finish-ItemMenu($menu,[int]$command=0) {
         $bounds=[InteractionProbe+Rect]::new()
         Assert ([InteractionProbe]::GetMenuItemRect($menu.Window,$menu.Menu,$row,[ref]$bounds)) 'Cannot resolve menu item screen bounds.'
         Assert ([InteractionProbe]::SetCursorPos([int](($bounds.Left+$bounds.Right)/2),[int](($bounds.Top+$bounds.Bottom)/2))) 'Cannot position pointer over menu item.'
-        Wait-DockTestState { ([InteractionProbe]::GetMenuState($menu.Menu,$row,0x400) -band 0x80) -ne 0 } "Menu command $command was not highlighted."
+        Wait-DockTestState {
+            $state=[InteractionProbe]::GetMenuState($menu.Menu,$row,0x400)
+            $state -ne [uint32]::MaxValue -and ($state -band 0x80) -ne 0
+        } "Menu command $command was not highlighted."
+        $pointer=[InteractionProbe+Point]::new()
+        Assert ([InteractionProbe]::GetCursorPos([ref]$pointer) -and [InteractionProbe]::WindowFromPoint($pointer) -eq $menu.Window -and
+            $pointer.X -ge $bounds.Left -and $pointer.X -lt $bounds.Right -and $pointer.Y -ge $bounds.Top -and $pointer.Y -lt $bounds.Bottom) `
+            "Pointer left menu command $command before selection."
         [InteractionProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
         [InteractionProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
     } else {
@@ -324,11 +332,20 @@ try {
         Write-Host "Foreground at timeout=$([InteractionProbe]::GetForegroundWindow()); Dock monitor=$([InteractionProbe]::MonitorFromWindow($main,2)); Dock visible=$([InteractionProbe]::IsWindowVisible($main)); fixture visible=$([InteractionProbe]::IsWindowVisible($fixture))"
         throw
     }
-    $fullscreenResult = 'activated borderless fixture passed'
+    Assert (![InteractionProbe]::IsWindowVisible($main)) 'The Dock is visible over the fullscreen fixture.'
+    [void][InteractionProbe]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+    Assert ($process.WaitForExit(5000)) 'Dock did not close for the fullscreen startup test.'
+    $process=Start-DockTestProcess $exe $profile
+    Wait-DockTestState { [InteractionProbe]::Find($process.Id,'WinDock.VisualPrototype') -ne [IntPtr]::Zero } 'Dock did not restart in fullscreen.'
+    $main=[InteractionProbe]::Find($process.Id,'WinDock.VisualPrototype')
+    Wait-DockTestState { [InteractionProbe]::GetProp($main,'WinDock.FullscreenHidden') -ne [IntPtr]::Zero } 'Dock did not detect fullscreen on startup.'
+    [void](Send $main 0)
+    Assert ([InteractionProbe]::GetForegroundWindow() -eq $fixture -and ![InteractionProbe]::IsWindowVisible($main)) 'Dock appeared over fullscreen on startup.'
+    $fullscreenResult = 'activated borderless fixture and restart in fullscreen passed'
     [void][InteractionProbe]::PostMessage($fixture,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
     Assert ($fullscreenProcess.WaitForExit(5000)) 'Fullscreen fixture did not exit.'
     $fixture=[IntPtr]::Zero
-    Wait-DockTestState { [InteractionProbe]::GetProp($main,'WinDock.FullscreenHidden') -eq [IntPtr]::Zero } 'Dock did not recover after fullscreen exit.'
+    Wait-DockTestState { [InteractionProbe]::GetProp($main,'WinDock.FullscreenHidden') -eq [IntPtr]::Zero -and [InteractionProbe]::IsWindowVisible($main) } 'Dock did not recover after fullscreen exit.'
     [void][InteractionProbe]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
     Assert ($process.WaitForExit(5000)) 'Dock did not close for legacy migration testing.'
     $downloadsKey = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'

@@ -6,6 +6,8 @@
 #include <vector>
 
 namespace dock {
+inline constexpr UINT applicationAttentionMessage = WM_APP + 7;
+
 enum class SystemAction {
     None,
     ShowDesktop
@@ -65,14 +67,15 @@ public:
     ~WindowEvents();
     WindowEvents(const WindowEvents&) = delete;
     WindowEvents& operator=(const WindowEvents&) = delete;
-    void Start(HWND receiver, UINT message);
+    void Start(HWND receiver, UINT message, UINT attentionMessage = applicationAttentionMessage);
     void Stop();
+    static bool DispatchShell(UINT message, WPARAM event, LPARAM window);
     bool Acknowledge();
 private:
     static void CALLBACK OnEvent(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
     std::vector<HWINEVENTHOOK> hooks_;
     static thread_local HWND receiver_;
-    static thread_local UINT message_;
+    static thread_local UINT message_, attentionMessage_, shellMessage_;
     static thread_local bool posted_;
     static thread_local bool refreshNeeded_;
 };

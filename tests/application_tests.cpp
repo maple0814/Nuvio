@@ -16,6 +16,8 @@ namespace {
 int checks = 0;
 int notifications = 0;
 constexpr UINT eventMessage = WM_APP + 42;
+constexpr UINT flashMessage = WM_APP + 43;
+HWND flashingWindow = nullptr;
 
 void Require(bool value, const char* message) {
     ++checks;
@@ -77,11 +79,21 @@ void ProfileStoreTests(const std::filesystem::path& root) {
 }
 
 LRESULT CALLBACK FixtureProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == flashMessage) {
+        FLASHWINFO info{sizeof(info), window, static_cast<DWORD>(wparam), 3, 100};
+        FlashWindowEx(&info);
+        return 1;
+    }
     if (message == WM_DESTROY && GetWindowLongPtrW(window, GWLP_USERDATA) == 1) PostQuitMessage(0);
     return DefWindowProcW(window, message, wparam, lparam);
 }
 
 LRESULT CALLBACK ReceiverProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (dock::WindowEvents::DispatchShell(message, wparam, lparam)) return 0;
+    if (message == dock::applicationAttentionMessage && wparam == HSHELL_FLASH) {
+        flashingWindow = reinterpret_cast<HWND>(lparam);
+        return 0;
+    }
     if (message == eventMessage) { ++notifications; return 0; }
     return DefWindowProcW(window, message, wparam, lparam);
 }
@@ -502,6 +514,14 @@ void IntegrationTests(const std::filesystem::path& root, const std::wstring& sel
     ShowWindowAsync(fixture, SW_MINIMIZE);
     Pump(200);
     Require(IsIconic(fixture) != FALSE, "fixture minimized");
+    for (const auto flags : {FLASHW_TRAY, FLASHW_ALL}) {
+        flashingWindow = nullptr;
+        SendMessageW(fixture, flashMessage, flags, 0);
+        for (int attempt = 0; attempt < 20 && flashingWindow != fixture; ++attempt) Pump(25);
+        Require(flashingWindow == fixture, "taskbar flash reaches the Dock through the shell hook");
+        SendMessageW(fixture, flashMessage, FLASHW_STOP, 0);
+        Pump(100);
+    }
     AllowSetForegroundWindow(pid);
     // The foreground lock can legitimately reject SetForegroundWindow under an unattended runner.
     const bool activated = dock::ActivateAppWindow(*normal);

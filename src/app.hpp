@@ -19,6 +19,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace dock {
 inline constexpr UINT activateSettingsMessage = WM_APP + 44;
@@ -139,6 +140,10 @@ private:
     void FinishSmokeTest();
     void StartBounce(std::size_t index);
     void UpdateSelection();
+    void UpdateAttentionTimer();
+    void UpdateAttentionItems();
+    bool ExpireAttention();
+    bool HasAttention(const DockItem& item) const;
     void RefreshApplications();
     void OpenItem(std::size_t index, bool newInstance = false);
     void AddPinnedItems();
@@ -201,6 +206,10 @@ private:
     std::vector<IconSpec> icons_;
     std::vector<LaunchEntry> pins_;
     std::vector<DockItem> items_;
+    struct AttentionWindow { HWND handle; DWORD processId; ULONGLONG expires; };
+    std::vector<AttentionWindow> attentionWindows_;
+    std::vector<std::size_t> attentionItems_;
+    bool attentionTimerActive_ = false;
     WindowEvents windowEvents_;
     bool refreshPending_ = false;
     ULONG recycleRegistration_ = 0;

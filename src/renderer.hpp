@@ -99,7 +99,8 @@ public:
         float bounceOffset, float hidden, std::optional<std::size_t> dragged = std::nullopt,
         std::wstring_view dragHint = {}, bool fadeDragged = false,
         std::optional<float> insertionX = std::nullopt, std::wstring_view clockTime = {},
-        std::wstring_view clockWeekday = {});
+        std::wstring_view clockWeekday = {}, const std::vector<std::size_t>& attentionItems = {},
+        bool attentionPulse = false);
     void ReleaseText();
     // Shared pixel decoding for the Dock and settings, including native Shell
     // icons, executable resources and the bundled system entry artwork.
