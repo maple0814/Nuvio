@@ -16,6 +16,6 @@ using ClipboardDib = std::unique_ptr<std::remove_pointer_t<HGLOBAL>, FreeClipboa
 ClipboardDib PrepareClipboardDib(const ClipboardImage& image);
 bool PublishClipboardDib(ClipboardDib dib);
 bool WriteClipboardImage(const ClipboardImage& image);
-std::optional<ClipboardImage> ReadClipboardPngFile(const std::filesystem::path& path);
+std::optional<ClipboardImage> ReadClipboardPngFile(const std::filesystem::path& path, UINT maxEdge = 0);
 bool WriteClipboardPngFile(const std::filesystem::path& path, const ClipboardImage& image);
 }

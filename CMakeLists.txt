@@ -72,7 +72,7 @@ set(dock_resource_dependencies
 set_source_files_properties(src/resources.rc PROPERTIES
     OBJECT_DEPENDS "${dock_resource_dependencies}")
 target_link_libraries(Nuvio PRIVATE dock_model dock_applications
-    user32 gdi32 ole32 oleaut32 shell32 advapi32 d2d1 dwrite windowscodecs psapi dwmapi shlwapi winhttp comctl32 uxtheme uiautomationcore version powrprof)
+    user32 gdi32 ole32 oleaut32 shell32 advapi32 d2d1 dwrite windowscodecs psapi dwmapi shlwapi winhttp comctl32 uxtheme uiautomationcore version powrprof winsqlite3)
 target_compile_definitions(Nuvio PRIVATE
     UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_options(Nuvio PRIVATE /MANIFEST:NO)
@@ -89,7 +89,7 @@ if(BUILD_TESTING)
     add_executable(dock_quick_search_tests tests/quick_search_tests.cpp src/quick_search.cpp src/clipboard_history.cpp
         src/clipboard_image.cpp src/glass_ui.cpp src/renderer.cpp src/resources.rc)
     target_include_directories(dock_quick_search_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-    target_link_libraries(dock_quick_search_tests PRIVATE dock_model dock_applications gdi32 d2d1 dwrite windowscodecs shlwapi comctl32 uxtheme)
+    target_link_libraries(dock_quick_search_tests PRIVATE dock_model dock_applications gdi32 d2d1 dwrite windowscodecs shlwapi comctl32 uxtheme winsqlite3)
     target_link_options(dock_quick_search_tests PRIVATE /MANIFEST:NO)
     add_test(NAME dock_quick_search COMMAND dock_quick_search_tests)
     set_tests_properties(dock_quick_search PROPERTIES TIMEOUT 30)

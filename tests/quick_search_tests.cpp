@@ -6,6 +6,7 @@
 #include <objbase.h>
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -87,6 +88,105 @@ struct FixtureDirectory {
     }
 };
 
+void ClipboardMigration() {
+    FixtureDirectory fixture;
+    std::filesystem::create_directories(fixture.path);
+    const auto path = fixture.path / L"history.jsonl";
+    const std::string first = R"({"id":"00000000-0000-0000-0000-000000000001","time":1,"text":"第一条","pinned":true})";
+    const std::string second = R"({"id":"00000000-0000-0000-0000-000000000002","time":2,"text":"two\u000alines"})";
+    const std::string final = R"({"id":"00000000-0000-0000-0000-000000000003","time":3,"text":"final"})";
+    const std::string conflict = R"({"id":"00000000-0000-0000-0000-000000000001","time":4,"text":"conflict"})";
+    const auto damaged = std::string(500000, 'x') + '\0' + "tail\r\n";
+    const auto original = "\xef\xbb\xbf" + first + "\r\n" + second + "\ninvalid\r\n" + damaged + conflict + "\n" + final;
+    std::ofstream(path, std::ios::binary) << original;
+    const auto readFile = [&] {
+        std::ifstream input(path, std::ios::binary);
+        return std::string{std::istreambuf_iterator<char>(input), {}};
+    };
+    {
+        const auto lock = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, 0, nullptr);
+        Require(lock != INVALID_HANDLE_VALUE, "hold the original file through the migration commit");
+        dock::ClipboardLog log(fixture.path);
+        const bool opened = log.Open();
+        CloseHandle(lock);
+        Require(!opened && readFile() == original, "failed file replacement preserves the original history");
+    }
+    {
+        dock::ClipboardLog log(fixture.path);
+        Require(log.Open(), "resume an interrupted migration");
+        const auto page = log.Search({});
+        Require(page.count == 3 && page.rows.front().record->pinned && page.rows.front().record->text == L"第一条" &&
+            page.rows[1].record->text == L"final" && page.rows[2].record->text == L"two\nlines",
+            "import BOM, CRLF, LF and a complete final record exactly once");
+        Require(log.Remove(page.rows.front().record->id), "remove an imported record with a conflicting legacy line");
+    }
+    std::ofstream(path, std::ios::binary | std::ios::app) << final << "\n{\"id\":\"unfinished";
+    dock::ClipboardLog reopened(fixture.path);
+    Require(reopened.Open() && reopened.Search({}).count == 2, "duplicate import never resurrects a deleted entry");
+    Require(readFile() == "invalid\r\n" + damaged + conflict + "\n{\"id\":\"unfinished",
+        "preserve oversized lines, embedded NULs, conflicts and truncated legacy bytes verbatim");
+}
+
+void ClipboardCleanup() {
+    const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    Require(SUCCEEDED(initialized), "initialize image cleanup fixture");
+    struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+    FixtureDirectory fixture;
+    const dock::ClipboardImage image{1, 1, {0, 0, 255, 255}};
+    std::filesystem::path full;
+    HANDLE viewer = INVALID_HANDLE_VALUE;
+    {
+        dock::ClipboardLog log(fixture.path);
+        Require(log.Open() && log.Append(1, {}, image), "store image for deferred cleanup");
+        const auto id = log.Search({}).rows.front().record->id;
+        full = fixture.path / L"images" / (id + ".png");
+        viewer = CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        Require(viewer != INVALID_HANDLE_VALUE, "hold the full image open");
+        Require(!log.Remove(id) && log.HasPendingDeletes() && !log.Search({}).count && std::filesystem::exists(full) &&
+            !std::filesystem::exists(fixture.path / L"images" / (id + ".thumb.png")), "queue cleanup after partial image deletion");
+    }
+    {
+        dock::ClipboardLogWorker worker(nullptr, fixture.path);
+        const auto revision = worker.Search(dock::ClipboardFilter{});
+        const auto wait = [&](dock::ClipboardLogWorker::State state, int seconds) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+            do {
+                const auto snapshot = worker.Read();
+                if (snapshot.revision == revision && snapshot.state == state && !snapshot.page.count) return true;
+                Sleep(10);
+            } while (std::chrono::steady_clock::now() < deadline);
+            return false;
+        };
+        const bool deferred = wait(dock::ClipboardLogWorker::State::WriteFailed, 2);
+        CloseHandle(viewer);
+        Require(deferred, "restart while locked keeps the deletion pending and the record hidden");
+        Require(wait(dock::ClipboardLogWorker::State::Ready, 7) && !std::filesystem::exists(full),
+            "retry a pending deletion automatically after the viewer releases the file");
+    }
+    dock::ClipboardLog log(fixture.path);
+    Require(log.Open() && !log.HasPendingDeletes() && !log.Search({}).count, "persist completed cleanup");
+    constexpr std::uint64_t now = 10 * 86400;
+    Require(log.Append(10, L"keep pinned", {}) && log.SetPinned(log.Search({}).rows.front().record->id, true) &&
+        log.Append(11, L"expire", {}) && log.Append(now - 86400, L"boundary", {}) && log.Append(now - 1, {}, image) &&
+        log.Append(now, L"你好", {}) && log.Append(now, L"new", {}), "create text and image retention fixture");
+    Require(log.Maintain({}, now) && log.Search({}).count == 6, "retention defaults to unlimited");
+    Require(log.Maintain({1, 0}, now) && log.Search({}).count == 5 && !log.Search({L"expire"}).count,
+        "age limit keeps pins and the exact cutoff");
+    const auto id = log.Search({L"", dock::ClipboardKind::Image}).rows.front().record->id;
+    const auto original = fixture.path / L"images" / (id + ".png");
+    const auto thumb = fixture.path / L"images" / (id + ".thumb.png");
+    const auto bytes = std::filesystem::file_size(original) + std::filesystem::file_size(thumb) + 9;
+    Require(log.Maintain({1, bytes}, now) && log.Search({}).count == 4 && std::filesystem::exists(original),
+        "count UTF-8 text, original and thumbnail bytes against capacity");
+    Require(log.Maintain({0, bytes - 1}, now) && log.Search({}).count == 3 &&
+        !std::filesystem::exists(original) && !std::filesystem::exists(thumb), "trim both image files when over capacity");
+    Require(log.Maintain({0, 3}, now), "reduce the content limit");
+    const auto page = log.Search({});
+    Require(page.count == 2 && page.rows[0].record->pinned && page.rows[1].record->text == L"new",
+        "exempt pins and prefer the most recent insertion for equal timestamps");
+}
+
 void ClipboardPagination() {
     using Clock = std::chrono::steady_clock;
     FixtureDirectory fixture;
@@ -102,8 +202,13 @@ void ClipboardPagination() {
     dock::ClipboardLog log(fixture.path);
     Require(log.Open(), "open large pagination fixture");
     dock::ClipboardFilter filter{L"needle", dock::ClipboardKind::Text};
+    std::stop_source canceled;
+    canceled.request_stop();
+    Require(!log.Search(filter, {}, canceled.get_token()).count, "abandon a superseded query without caching partial results");
     auto begin = Clock::now();
-    Require(log.Search(filter).count == 10000, "initial search matches every record");
+    const auto initial = log.Search(filter);
+    Require(initial.count == 10000 && !initial.rows.front().record->pinned,
+        "legacy records without pin metadata remain ordinary history entries");
     const auto scan = Clock::now() - begin;
     begin = Clock::now();
     for (std::size_t page = 1; page < 200; ++page) {
@@ -115,6 +220,26 @@ void ClipboardPagination() {
     const auto paging = Clock::now() - begin;
     filter.page = SIZE_MAX;
     const auto last = log.Search(filter);
+    IO_COUNTERS before{}, after{};
+    const auto& oldest = last.rows.back().record->id;
+    Require(GetProcessIoCounters(GetCurrentProcess(), &before) && log.SetPinned(oldest, true) &&
+        GetProcessIoCounters(GetCurrentProcess(), &after) && after.WriteTransferCount - before.WriteTransferCount < 1024 * 1024,
+        "pinning one entry does not rewrite the multi-megabyte history");
+    const auto pinned = log.Search(filter, oldest);
+    Require(pinned.page == 0 && pinned.rows.front().record->id == oldest, "pin moves the selected record to the first page");
+    auto pins = filter;
+    pins.pinnedOnly = true;
+    const auto onlyPin = log.Search(pins);
+    Require(onlyPin.page == 0 && onlyPin.count == 1 && onlyPin.rows.front().record->id == oldest,
+        "pin filter rebuilds matching IDs and clamps the page");
+    Require(log.Search(filter).count == 10000, "clearing the pin filter restores ordinary matches");
+    pins.from = 1;
+    Require(!log.Search(pins).count, "date range also applies to pins");
+    pins.from = 0;
+    Require(log.SetPinned(oldest, false) && !log.Search(pins).count, "unpinning removes the last pin from filtered results");
+    filter.page = 0;
+    const auto unpinned = log.Search(filter, oldest);
+    Require(unpinned.page == 199 && unpinned.rows.back().record->id == oldest, "follow an unpinned record to its original page");
     Require(last.page == 199 && log.Remove(last.rows.back().record->id) && log.Search(filter).count == 9999,
         "deleting invalidates the cached last page");
     Require(log.Append(12000, L"needle new", {}) && log.Search(filter).count == 10000, "append invalidates cached matches");
@@ -124,6 +249,37 @@ void ClipboardPagination() {
     Require(!log.Search(filter).count, "kind filter invalidates cache");
     std::cout << "Clipboard 10000 texts, first filtered page " << std::chrono::duration<double, std::milli>(scan).count()
         << " ms, next 199 pages " << std::chrono::duration<double, std::milli>(paging).count() << " ms total (storage only)\n";
+}
+
+void ClipboardLinkClassification() {
+    const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    Require(SUCCEEDED(initialized), "initialize clipboard link classification");
+    struct ComScope { ~ComScope() { CoUninitialize(); } } com;
+    FixtureDirectory fixture;
+    dock::ClipboardLog log(fixture.path);
+    Require(log.Open(), "open link classification fixture");
+    const dock::ClipboardImage image{2, 1, {0, 0, 255, 255, 0, 255, 0, 128}};
+    Require(log.Append(1, L"  https://example.com/path?q=1  ", {}) &&
+        log.Append(2, L"HTTP://example.org", {}) &&
+        log.Append(3, L"www.example.net/docs", {}) &&
+        log.Append(4, L"mailto:user@example.com", {}) &&
+        log.Append(5, L"See https://example.com for details", {}) &&
+        log.Append(6, L"ordinary clipboard text", {}) &&
+        log.Append(7, L"https:///missing-host", {}) &&
+        log.Append(8, L"", image), "append links, regular text, and an image");
+
+    const auto links = log.Search({L"", dock::ClipboardKind::Link});
+    const auto texts = log.Search({L"", dock::ClipboardKind::Text});
+    const auto images = log.Search({L"", dock::ClipboardKind::Image});
+    const auto all = log.Search({});
+    Require(links.count == 4 && std::all_of(links.rows.begin(), links.rows.end(), [](const auto& row) {
+        return row.record->IsLink();
+    }), "link filter accepts complete web, www, and email links");
+    Require(texts.count == 3 && std::all_of(texts.rows.begin(), texts.rows.end(), [](const auto& row) {
+        return !row.record->IsImage() && !row.record->IsLink();
+    }), "text filter excludes links and images");
+    Require(images.count == 1 && images.rows.front().record->IsImage(), "image filter returns only images");
+    Require(all.count == 8, "all-types filter retains links, text, and images");
 }
 
 void ClipboardMatching() {
@@ -184,6 +340,18 @@ void ClipboardMatching() {
         Require(search < std::chrono::seconds(1) && filtered.count == 225 && filtered.rows.size() == 25 &&
             filtered.rows.back().record->text == sample + L" #0" && filtered.rows.back().preview.find(L"Searchable") != std::wstring::npos,
             "type, date and full text query retrieves the oldest record from the last page in under one second");
+        const auto pinnedId = filtered.rows.back().record->id;
+        auto firstPage = terms;
+        firstPage.page = 0;
+        worker.SetPinned(pinnedId, true);
+        const auto pinned = ready(worker, worker.Search(firstPage), Clock::now() + std::chrono::seconds(1));
+        Require(pinned.count == 225 && pinned.rows.front().record->id == pinnedId && pinned.rows.front().record->pinned,
+            "background pin updates persist and move the selected record to the first page");
+        worker.SetPinned(pinnedId, false);
+        const auto unpinned = ready(worker, worker.Search(firstPage), Clock::now() + std::chrono::seconds(1));
+        Require(unpinned.rows.front().record->id != pinnedId &&
+            std::none_of(unpinned.rows.begin(), unpinned.rows.end(), [&](const auto& row) { return row.record->pinned; }),
+            "background unpin restores recent ordering without changing search results");
         const auto imagesAt = Clock::now();
         const auto images = ready(worker, worker.Search(dock::ClipboardFilter{L"图片 2×1", dock::ClipboardKind::Image, start, tomorrow}),
             imagesAt + std::chrono::seconds(1));
@@ -196,7 +364,8 @@ void ClipboardMatching() {
             << std::chrono::duration<double, std::milli>(imageSearch).count() << " ms\n";
     }
     ClipboardPanelBenchmark(fixture.path, today, sample);
-    std::string deletedImage, deletedText;
+    std::string deletedImage, deletedText, pinnedImage, pinnedText;
+    std::size_t matchingZeroCount = 0;
     {
         dock::ClipboardLog log(fixture.path);
         Require(log.Open(), "reopen persisted history");
@@ -205,12 +374,30 @@ void ClipboardMatching() {
         const auto restored = dock::ClipboardLog::ReadImage(fixture.path, record);
         Require(restored && restored->pixels == image.pixels, "original pixels and transparency survive restart");
         deletedImage = record.id;
-        deletedText = log.Search({L"#0", dock::ClipboardKind::Text}).rows.front().record->id;
+        pinnedImage = images.rows[1].record->id;
+        pinnedText = log.Search({L"#1", dock::ClipboardKind::Text}).rows.front().record->id;
+        Require(log.SetPinned(pinnedImage, true) && log.SetPinned(pinnedText, true), "pin image and text entries");
+        auto pinned = log.Search({});
+        Require(pinned.rows[0].record->id == pinnedImage && pinned.rows[1].record->id == pinnedText &&
+            pinned.rows[0].record->pinned && pinned.rows[1].record->pinned,
+            "pinned entries sort ahead of recent history while keeping recency order");
+        Require(log.SetPinned(pinnedText, false) && !log.Search({}).rows[1].record->pinned &&
+            log.SetPinned(pinnedText, true), "unpinning returns an entry to the recent-history order");
+        const auto matchingZero = log.Search({L"#0", dock::ClipboardKind::Text});
+        deletedText = matchingZero.rows.front().record->id;
+        matchingZeroCount = matchingZero.count;
         Require(log.Remove(deletedImage) && log.Remove(deletedText), "delete persisted image and text");
     }
     dock::ClipboardLog reopened(fixture.path);
-    Require(reopened.Open() && reopened.Search({}).count == 498 && reopened.Search({L"#0"}).count == 0,
-        "deleted entries stay absent after restart");
+    const bool reopenedOk = reopened.Open();
+    const auto reopenedCount = reopened.Search({}).count;
+    const auto reopenedZeroCount = reopened.Search({L"#0", dock::ClipboardKind::Text}).count;
+    Require(reopenedOk && reopenedCount == 498 && reopenedZeroCount + 1 == matchingZeroCount,
+        "deleted entries stay absent after restart and reduce matching search results");
+    const auto persistedPins = reopened.Search({});
+    Require(persistedPins.rows.size() >= 2 && persistedPins.rows[0].record->id == pinnedImage &&
+        persistedPins.rows[1].record->id == pinnedText && persistedPins.rows[0].record->pinned &&
+        persistedPins.rows[1].record->pinned, "pin state persists for image and text entries after restart");
     std::ifstream persisted(fixture.path / L"history.jsonl", std::ios::binary);
     const std::string bytes{std::istreambuf_iterator<char>(persisted), {}};
     Require(bytes.find(deletedText) == bytes.npos && bytes.find(deletedImage) == bytes.npos &&
@@ -488,6 +675,53 @@ void ClipboardImageRoundTrip() {
     const auto fromBitmap = dock::ReadClipboardImage();
     Require(fromBitmap && fromBitmap->width == 2 && fromBitmap->height == 2 && fromBitmap->pixels == expected,
         "clipboard also captures apps that publish only CF_BITMAP");
+    BITMAPINFOHEADER bitfields{};
+    bitfields.biSize = sizeof(bitfields);
+    bitfields.biWidth = 2;
+    bitfields.biHeight = 1;
+    bitfields.biPlanes = 1;
+    bitfields.biBitCount = 32;
+    bitfields.biCompression = BI_BITFIELDS;
+    const DWORD masks[]{0x00ff0000, 0x0000ff00, 0x000000ff};
+    const DWORD pixels[]{0x00ff0000, 0x0000ff00};
+    const HGLOBAL packed = GlobalAlloc(GMEM_MOVEABLE, sizeof(bitfields) + sizeof(masks) + sizeof(pixels));
+    Require(packed != nullptr, "allocate a bitfield DIB with external channel masks");
+    data = static_cast<BYTE*>(GlobalLock(packed));
+    Require(data != nullptr, "lock a bitfield DIB");
+    std::memcpy(data, &bitfields, sizeof(bitfields));
+    std::memcpy(data + sizeof(bitfields), masks, sizeof(masks));
+    std::memcpy(data + sizeof(bitfields) + sizeof(masks), pixels, sizeof(pixels));
+    GlobalUnlock(packed);
+    Require(EmptyClipboard() && SetClipboardData(CF_DIB, packed), "publish a 32-bit RGB bitfield DIB");
+    const auto masked = dock::ReadClipboardImage();
+    Require(masked && masked->width == 2 && masked->height == 1 &&
+        masked->pixels == std::vector<BYTE>({0, 0, 255, 255, 0, 255, 0, 255}),
+        "external channel masks are excluded from pixel data and map to BGRA correctly");
+    BITMAPV5HEADER extended{};
+    extended.bV5Size = sizeof(extended);
+    extended.bV5Width = extended.bV5Height = 1;
+    extended.bV5Planes = 1;
+    extended.bV5BitCount = 32;
+    extended.bV5Compression = BI_BITFIELDS;
+    extended.bV5SizeImage = sizeof(DWORD);
+    extended.bV5RedMask = 0x00ff0000;
+    extended.bV5GreenMask = 0x0000ff00;
+    extended.bV5BlueMask = 0x000000ff;
+    extended.bV5CSType = LCS_sRGB;
+    const DWORD duplicateMasks[]{extended.bV5RedMask, extended.bV5GreenMask, extended.bV5BlueMask};
+    const DWORD red = 0x00ff0000;
+    const HGLOBAL extendedDib = GlobalAlloc(GMEM_MOVEABLE, sizeof(extended) + sizeof(duplicateMasks) + sizeof(red));
+    Require(extendedDib != nullptr, "allocate an extended clipboard DIB");
+    data = static_cast<BYTE*>(GlobalLock(extendedDib));
+    Require(data != nullptr, "lock the extended clipboard DIB");
+    std::memcpy(data, &extended, sizeof(extended));
+    std::memcpy(data + sizeof(extended), duplicateMasks, sizeof(duplicateMasks));
+    std::memcpy(data + sizeof(extended) + sizeof(duplicateMasks), &red, sizeof(red));
+    GlobalUnlock(extendedDib);
+    Require(EmptyClipboard() && SetClipboardData(CF_DIBV5, extendedDib), "publish an extended DIB with its compatibility masks");
+    const auto extendedImage = dock::ReadClipboardImage();
+    Require(extendedImage && extendedImage->pixels == std::vector<BYTE>({0, 0, 255, 255}),
+        "extended DIB compatibility masks do not shift its pixels");
 }
 void ClipboardLargeImage() {
     using Clock = std::chrono::steady_clock;
@@ -517,6 +751,12 @@ void ClipboardLargeImage() {
     } while (Clock::now() < deadline);
     Require(snapshot.page.count == 2 && snapshot.page.rows.front().record->text == L"later", "text and image persist in capture order");
     const auto entry = snapshot.page.rows.back().record;
+    const auto sequence = GetClipboardSequenceNumber();
+    worker.Preview(entry);
+    std::optional<dock::ClipboardLogWorker::PreviewResult> preview;
+    while (Clock::now() < deadline && !(preview = worker.TakePreview())) Sleep(1);
+    Require(preview && preview->id == entry->id && preview->image && preview->image->width == 1024 && preview->image->height == 576 &&
+        GetClipboardSequenceNumber() == sequence && !worker.TakeRestore(), "4K preview is downscaled without writing the clipboard or scheduling a restore");
     worker.Restore(entry, 1);
     worker.Restore(entry, 2);
     std::optional<dock::ClipboardLogWorker::RestoreResult> result;
@@ -594,7 +834,8 @@ void Benchmark(std::size_t count) {
 }
 int wmain() {
     try {
-        ClipboardImageRoundTrip(); ClipboardLargeImage(); Matching(); ClipboardMatching(); ClipboardPagination(); Hotkeys(); Benchmark(500); Benchmark(5000);
+        ClipboardImageRoundTrip(); ClipboardLargeImage(); Matching(); ClipboardMatching(); ClipboardPagination();
+        ClipboardMigration(); ClipboardCleanup(); ClipboardLinkClassification(); Hotkeys(); Benchmark(500); Benchmark(5000);
         std::stop_source stopped; stopped.request_stop();
         Require(dock::DiscoverSearchApplications(stopped.get_token()).empty(), "application discovery honors cancellation");
         std::cout << checks << " quick search checks passed\n";

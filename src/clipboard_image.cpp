@@ -26,13 +26,24 @@ public:
 
 using Microsoft::WRL::ComPtr;
 
-std::optional<ClipboardImage> DecodePng(IWICImagingFactory* factory, IWICBitmapDecoder* decoder) {
+std::optional<ClipboardImage> DecodePng(IWICImagingFactory* factory, IWICBitmapDecoder* decoder, UINT maxEdge = 0) {
     ComPtr<IWICBitmapFrameDecode> frame;
     ComPtr<IWICFormatConverter> converter;
     ClipboardImage image;
     if (FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&image.width, &image.height)) ||
-        !ValidClipboardImageSize(image.width, image.height) || FAILED(factory->CreateFormatConverter(&converter)) ||
-        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
+        !ValidClipboardImageSize(image.width, image.height)) return std::nullopt;
+    ComPtr<IWICBitmapScaler> scaler;
+    IWICBitmapSource* source = frame.Get();
+    const UINT edge = std::max(image.width, image.height);
+    if (maxEdge && edge > maxEdge) {
+        image.width = std::max(1u, static_cast<UINT>(std::uint64_t{image.width} * maxEdge / edge));
+        image.height = std::max(1u, static_cast<UINT>(std::uint64_t{image.height} * maxEdge / edge));
+        if (FAILED(factory->CreateBitmapScaler(&scaler)) ||
+            FAILED(scaler->Initialize(source, image.width, image.height, WICBitmapInterpolationModeFant))) return std::nullopt;
+        source = scaler.Get();
+    }
+    if (FAILED(factory->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(source, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
             nullptr, 0, WICBitmapPaletteTypeCustom))) return std::nullopt;
     image.pixels.resize(std::size_t{image.width} * image.height * 4);
     if (FAILED(converter->CopyPixels(nullptr, image.width * 4, static_cast<UINT>(image.pixels.size()), image.pixels.data())))
@@ -81,11 +92,18 @@ bool ReadDib(std::span<const BYTE> bytes, ClipboardImage* output) {
     std::uint64_t offset = header.bV5Size + std::uint64_t{header.bV5ClrUsed} * sizeof(RGBQUAD);
     DWORD masks[]{0x000000ff, 0x0000ff00, 0x00ff0000, 0};
     if (bitfields) {
-        if (header.bV5Size == sizeof(BITMAPINFOHEADER)) offset += 3 * sizeof(DWORD);
-        if (bytes.size() < sizeof(BITMAPINFOHEADER) + 3 * sizeof(DWORD)) return false;
-        masks[0] = header.bV5BlueMask;
-        masks[1] = header.bV5GreenMask;
-        masks[2] = header.bV5RedMask;
+        if (header.bV5Size == sizeof(BITMAPINFOHEADER)) {
+            if (bytes.size() < sizeof(BITMAPINFOHEADER) + 3 * sizeof(DWORD)) return false;
+            offset += 3 * sizeof(DWORD);
+            masks[0] = *reinterpret_cast<const DWORD*>(bytes.data() + sizeof(BITMAPINFOHEADER) + 2 * sizeof(DWORD));
+            masks[1] = *reinterpret_cast<const DWORD*>(bytes.data() + sizeof(BITMAPINFOHEADER) + sizeof(DWORD));
+            masks[2] = *reinterpret_cast<const DWORD*>(bytes.data() + sizeof(BITMAPINFOHEADER));
+        } else if (header.bV5Size >= 52) {
+            std::memcpy(masks, bytes.data() + 40, sizeof(DWORD));
+            std::memcpy(masks + 1, bytes.data() + 44, sizeof(DWORD));
+            std::memcpy(masks + 2, bytes.data() + 48, sizeof(DWORD));
+            std::swap(masks[0], masks[2]);
+        }
         if (header.bV5Size >= 56) masks[3] = header.bV5AlphaMask;
         if (!masks[0] || !masks[1] || !masks[2]) return false;
         DWORD occupied = 0;
@@ -96,6 +114,12 @@ bool ReadDib(std::span<const BYTE> bytes, ClipboardImage* output) {
         }
     }
     const auto stride = (std::size_t{width} * bits / 8 + 3) & ~std::size_t{3};
+    if (bitfields && header.bV5Size >= 52 && bytes.size() == offset + 3 * sizeof(DWORD) + stride * height) {
+        DWORD extraMasks[3]{};
+        std::memcpy(extraMasks, bytes.data() + offset, sizeof(extraMasks));
+        if (extraMasks[0] == header.bV5RedMask && extraMasks[1] == header.bV5GreenMask &&
+            extraMasks[2] == header.bV5BlueMask) offset += sizeof(extraMasks);
+    }
     const auto end = offset + stride * height;
     if (end > bytes.size() || (header.bV5Size == sizeof(header) && header.bV5ProfileSize && header.bV5ProfileData < end))
         return false;
@@ -163,7 +187,7 @@ std::optional<ClipboardImage> ReadClipboardImage() {
     return DecodeClipboardImage(source);
 }
 
-std::optional<ClipboardImage> ReadClipboardPngFile(const std::filesystem::path& path) {
+std::optional<ClipboardImage> ReadClipboardPngFile(const std::filesystem::path& path, UINT maxEdge) {
     ComPtr<IWICImagingFactory> factory;
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICStream> stream;
@@ -171,7 +195,7 @@ std::optional<ClipboardImage> ReadClipboardPngFile(const std::filesystem::path& 
         FAILED(factory->CreateStream(&stream)) || FAILED(stream->InitializeFromFilename(path.c_str(), GENERIC_READ)) ||
         FAILED(factory->CreateDecoder(GUID_ContainerFormatPng, nullptr, &decoder)) ||
         FAILED(decoder->Initialize(stream.Get(), WICDecodeMetadataCacheOnDemand))) return std::nullopt;
-    return DecodePng(factory.Get(), decoder.Get());
+    return DecodePng(factory.Get(), decoder.Get(), maxEdge);
 }
 
 bool WriteClipboardPngFile(const std::filesystem::path& path, const ClipboardImage& image) {
