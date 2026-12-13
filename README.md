@@ -41,7 +41,7 @@ Nuvio（原名 WinDock）是 Windows 上的轻量原生 Dock。它可以启动�
 ### 剪贴板历史
 
 1. 在 **设置 → 剪贴板** 打开「启用剪贴板历史」并确认保存目录。MSI 安装版的目录选择器优先定位到安装根目录下的 `ClipboardHistory`，便携版从其配置目录开始选择。剪贴板历史可独立于快捷搜索使用，快捷键也可单独修改。
-2. 在其他应用中复制文本或图片，再按 `Ctrl + Alt + V` 打开历史。用 `Ctrl + F` 聚焦搜索框，输入关键词搜索全文，可同时按类型、日期和「只看置顶」筛选。自定义日期支持分别设置起始和截止日期。「重置」清除全部筛选和关键词。置顶记录排在最前面，各组按时间倒序排列。每页 50 条，多页时用标题栏箭头翻页。
+2. 在其他应用中复制文本或图片，再按 `Ctrl + Alt + V` 打开历史。窗口默认显示在当前屏幕的右下角。可在 **设置 → 剪贴板 → 弹出位置** 选择四个角落之一（竖向）或屏幕中央（横向）。用 `Ctrl + F` 聚焦搜索框，输入关键词搜索全文，可同时按类型、日期和「只看置顶」筛选。自定义日期支持分别设置起始和截止日期。「重置」清除全部筛选和关键词。置顶记录排在最前面，各组按时间倒序排列。每页 50 条，多页时用标题栏箭头翻页。
 3. 用 `↑` / `↓` 选择记录，`Ctrl + P` 置顶或取消置顶。按 `F2` 展开文本全文或图片预览，切换记录时预览会同步更新。再按 `F2` 或 `Esc` 收起预览。
 4. 点击「复制」保留窗口，方便继续浏览。双击记录或按 `Enter` 复制并关闭窗口，再切回目标应用粘贴。右键「剪切」会在复制成功后移除记录，「删除」只移除历史记录。
 
@@ -98,7 +98,7 @@ Nuvio 使用 C++20 和 Win32。Direct2D 绘制 Dock 与设置界面，DirectWrit
 
 ### 配置与兼容性
 
-- 核心设置位于 `prototype.ini` 的 `[Dock]` 下。应用搜索使用 `QuickSearchEnabled`、`SearchHorizontal`、`SearchWidth`、`SearchTheme`、`SearchHotkeyModifiers`、`SearchHotkeyKey` 和 `SearchAppDirectory`。应用元数据保存到 `quick-search-v2.cache`，后台读取与校验。剪贴板使用 `SearchClipboardEnabled`、`ClipboardHistoryDirectory` 与独立的 `ClipboardHotkeyModifiers`、`ClipboardHotkeyKey`。`ClipboardRetentionDays` 和 `ClipboardRetentionMiB` 分别以天和 MiB 为单位，`0` 表示不限。
+- 核心设置位于 `prototype.ini` 的 `[Dock]` 下。应用搜索使用 `QuickSearchEnabled`、`SearchHorizontal`、`SearchWidth`、`SearchTheme`、`SearchHotkeyModifiers`、`SearchHotkeyKey` 和 `SearchAppDirectory`。应用元数据保存到 `quick-search-v2.cache`，后台读取与校验。剪贴板使用 `SearchClipboardEnabled`、`ClipboardHistoryDirectory` 与独立的 `ClipboardHotkeyModifiers`、`ClipboardHotkeyKey`。`ClipboardPosition` 的 0–4 依次对应左上角、右上角、左下角、右下角（默认）和屏幕中央。`ClipboardRetentionDays` 和 `ClipboardRetentionMiB` 分别以天和 MiB 为单位，`0` 表示不限。
 - `ShowSettingsItem` 和 `ShowDesktopItem` 控制两个系统入口。`ShowTrayIcon` 和 `FollowMouseMonitor` 默认开启。鼠标触底触发的目标显示器只在本次运行中使用，`Monitor` 仍作为启动位置和屏幕断开时的回退位置。
 - `pins.ini` 使用版本 1。升级时保留原有固定项，将旧自定义文件夹入口转为普通固定项，并用 `FolderShortcutMigrated=1` 记录迁移。配置优先用临时文件替换，固定项在遇到跨设备错误时改用带 `pins.ini.bak` 备份的复制流程。遇到未知配置版本时会报告错误并保留原文件。
 

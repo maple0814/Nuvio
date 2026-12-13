@@ -61,6 +61,7 @@ enum ControlId {
     showStatusBarIconCheck,
     showStatusBarApplicationCheck, showStatusBarWindowTitleCheck,
     retentionDaysLabel = 411, retentionDays, retentionSizeLabel, retentionSize,
+    clipboardPositionLabel, clipboardPosition, clipboardPositionHint,
     statusTrayIconFirst = 1000
 };
 // Keep existing page/control IDs stable. Page 2 contains the top status bar.
@@ -85,7 +86,7 @@ bool IsStatusTrayRow(int id) { return id >= statusTrayIconFirst && id < statusTr
 constexpr SettingsBand aboutSupport{32, 196}, aboutUpdates{236, 320};
 constexpr SettingsBand behaviorDisplay{32, 200}, behaviorSystem{240, 316}, behaviorShortcut{356, 432};
 constexpr SettingsBand searchShortcut{6, 120}, searchAppearance{132, 280}, searchSources{320, 432};
-constexpr SettingsBand clipboardShortcut{32, 158}, clipboardStorage{198, 390};
+constexpr SettingsBand clipboardShortcut{32, 158}, clipboardStorage{198, 390}, clipboardPositionBand{462, 542};
 constexpr int pinnedListTop = 50, scannedListTop = 94, appListBottom = 358;
 constexpr SettingsBand appSearch{54, 84};
 constexpr int appSearchInset = 88, appSearchLeading = 36, appSearchTrailing = 10, appSearchVertical = 5;
@@ -142,7 +143,7 @@ int SettingsPageHeight(int page, std::size_t trayCount) {
     case 5: return behaviorShortcut.bottom + 32;
     case 6: return appListBottom + 106;
     case 7: return searchSources.bottom + 32;
-    case 8: return clipboardStorage.bottom + 50 + 32;
+    case 8: return clipboardPositionBand.bottom + 32;
     default: return settingsTheme::clientHeight;
     }
 }
@@ -260,6 +261,7 @@ bool App::ApplyQuickSearch() {
 void App::ApplyClipboard() {
     if (!quickSearch_) return;
     if (clipboardEnabled_ && dockHotkey_.Uses(clipboardShortcut_)) dockHotkey_.Reset();
+    quickSearch_->SetClipboardPosition(clipboardPosition_);
     quickSearch_->SetClipboardHistory(clipboardEnabled_, clipboardDirectory_, clipboardRetention_);
     ApplyHotkey(HotkeyTarget::Clipboard);
 }
@@ -331,6 +333,9 @@ void App::UpdateQuickSearchSettings() {
         set(clipboardDirectoryLabel, labels.directory);
         set(clipboardDirectoryValue, clipboardDirectory_.empty() ? labels.noDirectory : clipboardDirectory_.c_str());
         set(clipboardDirectoryChange, labels.chooseDirectory);
+        set(clipboardPositionLabel, labels.position);
+        set(clipboardPositionHint, labels.positionHint);
+        SendMessageW(Control(settingsWindow_, clipboardPosition), CB_SETCURSEL, static_cast<int>(clipboardPosition_), 0);
         set(clipboardStatus, !clipboardEnabled_ ? L"" : problem ? problem : !listening ? text.clipboardUnavailable : !registered ? text.conflict : L"");
         SendMessageW(Control(settingsWindow_, clipboardEnable), BM_SETCHECK, clipboardEnabled_ ? BST_CHECKED : BST_UNCHECKED, 0);
         EnableWindow(Control(settingsWindow_, clipboardTry), listening);
@@ -822,9 +827,14 @@ void App::CreateSettingsPageControls(HWND window) {
     case 8: {
         create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, clipboardTry);
         create(L"BUTTON", L"", WS_TABSTOP | BS_AUTOCHECKBOX, clipboardEnable);
-        for (const int id : {clipboardHotkeyLabel, clipboardHotkeyValue, clipboardSettingsHint, clipboardStatus, clipboardDirectoryLabel})
+        for (const int id : {clipboardHotkeyLabel, clipboardHotkeyValue, clipboardSettingsHint, clipboardStatus,
+            clipboardDirectoryLabel, clipboardPositionLabel, clipboardPositionHint})
             create(L"STATIC", L"", SS_LEFT, id);
         create(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS | SS_NOPREFIX, clipboardDirectoryValue);
+        const auto& clipboardLabels = ClipboardTexts(language_);
+        const auto position = create(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, clipboardPosition);
+        for (const auto* label : clipboardLabels.positions) SendMessageW(position, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+        SendMessageW(position, CB_SETCURSEL, static_cast<int>(clipboardPosition_), 0);
         create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, clipboardChange);
         create(L"BUTTON", L"", WS_TABSTOP | BS_AUTOCHECKBOX, clipboardDoubleTap);
         const bool zh = language_ == Language::Chinese;
@@ -1150,6 +1160,9 @@ void App::LayoutSettings(HWND window, int previousScroll) {
         place(clipboardSettingsHint, contentLeft, clipboardStorage.top + 146, contentWidth - 154, 44);
         place(clipboardDirectoryChange, right - 146, clipboardStorage.top + 148, 146, rowHeight);
         place(clipboardStatus, contentLeft, clipboardStorage.bottom + 8, contentWidth, 36);
+        place(clipboardPositionLabel, contentLeft, clipboardPositionBand.top - 26, controlLeft - contentLeft - 8, rowHeight);
+        place(clipboardPosition, controlLeft, clipboardPositionBand.top - 26, controlWidth, rowHeight);
+        place(clipboardPositionHint, contentLeft, clipboardPositionBand.top + 10, contentWidth, 32);
         break;
     }
     place(pageTitle, pageLeft, 0, titleRight - pageLeft, caption);
@@ -1400,6 +1413,7 @@ void App::PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect
     case 8:
         drawGroup(clipboardShortcut, {42, 84});
         drawGroup(clipboardStorage, {45, 90, 135});
+        drawGroup(clipboardPositionBand);
         break;
     }
     if (!clip || clip->top < caption) {
@@ -1482,10 +1496,10 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
     if (_wcsicmp(className, L"STATIC") == 0) {
         const bool muted = id == scanSource || id == hideTaskbarHint || id == feedbackText || id == followMouseMonitorHint ||
             id == pinnedHint || id == quickStatus || id == quickLayoutHint || id == quickFileHint ||
-            id == clipboardSettingsHint || id == clipboardStatus || id == dockWakeStatus || id == statusTrayHint || id == statusTrayEmpty;
+            id == clipboardSettingsHint || id == clipboardPositionHint || id == clipboardStatus || id == dockWakeStatus || id == statusTrayHint || id == statusTrayEmpty;
         const bool value = id == sizeValue || id == opacityValue || id == borderOpacityValue || id == radiusValue || id == quickWidthValue || id == statusOpacityValue;
         const bool shortcut = id == quickHotkeyValue || id == clipboardHotkeyValue || id == dockWakeHotkeyValue;
-        const bool section = id == systemItemsLabel || id == clipboardDirectoryLabel || id == firstSectionLabel ||
+        const bool section = id == systemItemsLabel || id == clipboardDirectoryLabel || id == clipboardPositionLabel || id == firstSectionLabel ||
             id == secondSectionLabel || id == dockClockSectionLabel || id == dockWakeSectionLabel || id == statusTraySection;
         if (id == aboutText) {
             const auto firstLine = label.find(L"\r\n");
@@ -1567,7 +1581,7 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
             switchHeight * 0.5f + 2, focus, 1.5f);
         return;
     }
-    if (id == colorCombo || id == statusColorCombo || id == monitorCombo || id == retentionDays || id == retentionSize) {
+    if (id == colorCombo || id == statusColorCombo || id == monitorCombo || id == retentionDays || id == retentionSize || id == clipboardPosition) {
         canvas.Round(bounds, 6, disabled ? railFill : pressed ? pressedFill : hovered ? hover : card);
         canvas.Rim(bounds, 6, focused ? focus : border, focused ? 1.5f : 1.0f);
         const bool color = id == colorCombo || id == statusColorCombo;
@@ -2217,6 +2231,12 @@ void App::UpdateSettingsLanguage() {
         for (std::size_t index = 0; index < statusBarBackgroundPresets.size(); ++index)
             SendMessageW(statusColors, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(strings.presetNames[index]));
     }
+    if (const HWND position = Control(settingsWindow_, clipboardPosition)) {
+        const auto& labels = ClipboardTexts(language_);
+        SendMessageW(position, CB_RESETCONTENT, 0, 0);
+        for (const auto* label : labels.positions) SendMessageW(position, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+        SendMessageW(position, CB_SETCURSEL, static_cast<int>(clipboardPosition_), 0);
+    }
     UpdateSettingsControls();
     UpdateSettingsPage();
 }
@@ -2433,6 +2453,21 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         const int notification = HIWORD(wparam);
+        if (id == clipboardPosition && notification == CBN_SELENDOK) {
+            const auto selected = SendMessageW(Control(window, clipboardPosition), CB_GETCURSEL, 0, 0);
+            if (selected < static_cast<int>(ClipboardPosition::TopLeft) || selected > static_cast<int>(ClipboardPosition::Center)) return 0;
+            const auto previous = clipboardPosition_;
+            clipboardPosition_ = static_cast<ClipboardPosition>(selected);
+            if (clipboardPosition_ == previous) return 0;
+            try { CommitPanelSettings(); }
+            catch (...) {
+                clipboardPosition_ = previous;
+                SendMessageW(Control(window, clipboardPosition), CB_SETCURSEL, static_cast<int>(previous), 0);
+                throw;
+            }
+            if (quickSearch_) quickSearch_->SetClipboardPosition(clipboardPosition_);
+            return 0;
+        }
         if ((id == retentionDays || id == retentionSize) && notification == CBN_SELENDOK) {
             const auto combo = Control(window, id);
             const auto selected = SendMessageW(combo, CB_GETCURSEL, 0, 0);

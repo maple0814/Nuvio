@@ -400,6 +400,11 @@ void App::LoadSettings() {
     followMouseMonitor_ = GetPrivateProfileIntW(L"Dock", L"FollowMouseMonitor", 1, configPath_.c_str()) != 0;
     quickSearchEnabled_ = GetPrivateProfileIntW(L"Dock", L"QuickSearchEnabled", 0, configPath_.c_str()) != 0;
     clipboardEnabled_ = GetPrivateProfileIntW(L"Dock", L"SearchClipboardEnabled", 0, configPath_.c_str()) != 0;
+    const int clipboardPosition = GetPrivateProfileIntW(L"Dock", L"ClipboardPosition",
+        static_cast<int>(ClipboardPosition::BottomRight), configPath_.c_str());
+    clipboardPosition_ = clipboardPosition >= static_cast<int>(ClipboardPosition::TopLeft) &&
+        clipboardPosition <= static_cast<int>(ClipboardPosition::Center) ?
+        static_cast<ClipboardPosition>(clipboardPosition) : ClipboardPosition::BottomRight;
     searchHorizontal_ = GetPrivateProfileIntW(L"Dock", L"SearchHorizontal", 0, configPath_.c_str()) != 0;
     searchWidth_ = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"Dock", L"SearchWidth", defaultSearchWidth, configPath_.c_str())),
         minSearchWidth, maxSearchWidth);
@@ -566,6 +571,7 @@ void App::SaveSettings() {
         {L"ShowTrayIcon", showTrayIcon_ ? L"1" : L"0"},
         {L"QuickSearchEnabled", quickSearchEnabled_ ? L"1" : L"0"},
         {L"SearchClipboardEnabled", clipboardEnabled_ ? L"1" : L"0"},
+        {L"ClipboardPosition", std::to_wstring(static_cast<int>(clipboardPosition_))},
         {L"ClipboardHistoryDirectory", clipboardDirectory_.wstring()},
         {L"ClipboardRetentionDays", std::to_wstring(clipboardRetention_.days)},
         {L"ClipboardRetentionMiB", std::to_wstring(clipboardRetention_.bytes / 1048576)},

@@ -25,6 +25,7 @@ public static class QuickSearchProbe {
     public delegate bool Enumerator(IntPtr window, IntPtr parameter);
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct MonitorInfo { public uint Size; public Rect Monitor, Work; public uint Flags; }
     [StructLayout(LayoutKind.Sequential)] struct GuiThreadInfo {
         public uint Size, Flags;
         public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
@@ -54,6 +55,8 @@ public static class QuickSearchProbe {
         return viewport == IntPtr.Zero ? IntPtr.Zero : NativeGetDlgItem(viewport, id);
     }
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
@@ -67,6 +70,16 @@ public static class QuickSearchProbe {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern bool WritePrivateProfileString(string section, string key, string value, string file);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern uint GetPrivateProfileInt(string section, string key, int fallback, string file);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    public static Rect Bounds(IntPtr window) {
+        Rect rect;
+        if (!GetWindowRect(window, out rect)) throw new System.ComponentModel.Win32Exception();
+        return rect;
+    }
+    public static Rect WorkArea(IntPtr window) {
+        var info = new MonitorInfo { Size = (uint)Marshal.SizeOf(typeof(MonitorInfo)) };
+        if (!GetMonitorInfo(MonitorFromWindow(window, 2), ref info)) throw new System.ComponentModel.Win32Exception();
+        return info.Work;
+    }
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern int GetWindowRgn(IntPtr window, IntPtr region);
@@ -243,6 +256,15 @@ function Wait-Closed($window) {
     foreach ($attempt in 1..100) { if (![QuickSearchProbe]::IsWindow($window)) { return }; Start-Sleep -Milliseconds 20 }
     throw 'Search window did not close.'
 }
+function Assert-ClipboardBottomRight($window) {
+    Wait-DockTestState { [QuickSearchProbe]::IsWindowVisible($window) } 'Clipboard panel did not finish opening.'
+    $bounds = [QuickSearchProbe]::Bounds($window)
+    $work = [QuickSearchProbe]::WorkArea($window)
+    $margin = 8 * [QuickSearchProbe]::GetDpiForWindow($window) / 96.0
+    Assert (($bounds.Bottom - $bounds.Top) -gt ($bounds.Right - $bounds.Left)) 'Corner clipboard panels use a vertical layout.'
+    Assert ([Math]::Abs($bounds.Right - ($work.Right - $margin)) -le 2 -and
+        [Math]::Abs($bounds.Bottom - ($work.Bottom - $margin)) -le 2) 'The default clipboard shortcut opens at the bottom-right of its work area.'
+}
 function Open-Search([uint16[]]$keys = @(0x11,0x12,0x20)) {
     [QuickSearchProbe]::Keys($keys)
     $window = Wait-Window 'WinDock.QuickSearch'
@@ -354,6 +376,7 @@ function Test-GlobalHotkeys {
     Wait-DockTestState { ![QuickSearchProbe]::IsWindow($search) } 'The second Clipboard press did not switch panels.'
     $clipboardWindow = Wait-Window 'WinDock.QuickSearch'
     Assert ([QuickSearchProbe]::Text($clipboardWindow) -eq '剪贴板') 'Clipboard counts its own pair across a Search shortcut press'
+    Assert-ClipboardBottomRight $clipboardWindow
     [void](Send $clipboardWindow 0x0010)
     Stop-Dock
 
@@ -716,6 +739,7 @@ try {
         $clipboardWindow = Wait-Window 'WinDock.QuickSearch'
         Assert ([QuickSearchProbe]::Text($clipboardWindow) -eq '剪贴板' -and
             ![QuickSearchProbe]::IsWindowVisible([QuickSearchProbe]::GetDlgItem($clipboardWindow,105))) 'SVG opens the standalone clipboard panel'
+        Assert-ClipboardBottomRight $clipboardWindow
         [QuickSearchProbe]::Keys($shortcut); Wait-Closed $clipboardWindow
         [void][QuickSearchProbe]::PostMessage($main,0x802c,[IntPtr]::Zero,[IntPtr]::Zero)
         $panel = Wait-Window 'WinDock.Settings'; Click $panel 208
@@ -728,6 +752,7 @@ try {
         Start-Dock
         $clipboardWindow = Open-Search @(0x76)
         Assert ([QuickSearchProbe]::Text($clipboardWindow) -eq '剪贴板') 'The custom clipboard shortcut survives restarting Nuvio'
+        Assert-ClipboardBottomRight $clipboardWindow
         if ($ClipboardFixture) {
             Set-Query $clipboardWindow "$token Second"
             Assert ([QuickSearchProbe]::GetProp($clipboardWindow,'Nuvio.ClipboardResults').ToInt32() -gt 1) 'Clipboard text survives restarting Nuvio'

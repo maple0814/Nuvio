@@ -204,6 +204,7 @@ private:
     bool quickSearchEnabled_ = false, clipboardEnabled_ = false, searchHorizontal_ = false;
     HotkeyTarget recordingHotkey_ = HotkeyTarget::None;
     SearchTheme searchTheme_ = SearchTheme::System;
+    ClipboardPosition clipboardPosition_ = ClipboardPosition::BottomRight;
     int searchWidth_ = defaultSearchWidth;
     Hotkey searchShortcut_{MOD_CONTROL | MOD_ALT, VK_SPACE};
     Hotkey clipboardShortcut_{MOD_CONTROL | MOD_ALT, 'V'};

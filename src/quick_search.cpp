@@ -336,13 +336,15 @@ const ClipboardStrings& ClipboardTexts(Language language) {
         {L"All types", L"Text", L"Images", L"Links"}, {L"All dates", L"Today", L"Last 7 days", L"Custom dates"},
         L"Reset", L"Previous", L"Next", L"From", L"Through", L"The start date must be on or before the end date.", L"View full text", L"Pin", L"Unpin",
         L"Clipboard history", L"Pinned only", L"Preview", L"Collapse", L"Close", L"Copied", L"Loading image…", L"Could not load the image.",
-        L"Pin an entry to keep it here.", L"Any date"};
+        L"Pin an entry to keep it here.", L"Any date", L"Popup position", L"Corners use a vertical panel. Center uses a horizontal panel.",
+        {L"Top left", L"Top right", L"Bottom left", L"Bottom right", L"Center"}};
     static constexpr ClipboardStrings chinese{
         L"历史目录", L"选择目录…", L"选择剪贴板历史保存目录", L"尚未选择目录",
         L"无法打开或写入剪贴板历史目录。", L"正在搜索剪贴板历史…", L"无法保存剪贴板历史变更。",
         {L"全部类型", L"文本", L"图片", L"链接"}, {L"全部时间", L"今天", L"最近 7 天", L"自定义日期"},
         L"重置", L"上一页", L"下一页", L"起始", L"截止", L"起始日期须早于或等于截止日期。", L"查看全文", L"置顶", L"取消置顶",
-        L"剪贴板历史", L"只看置顶", L"预览", L"收起", L"关闭", L"已复制", L"正在加载图片…", L"无法读取图片。", L"置顶一条记录后，就能在这里找到它。", L"不限"};
+        L"剪贴板历史", L"只看置顶", L"预览", L"收起", L"关闭", L"已复制", L"正在加载图片…", L"无法读取图片。", L"置顶一条记录后，就能在这里找到它。", L"不限",
+        L"弹出位置", L"四角显示为竖向长窗，屏幕中央显示为横向长窗。", {L"左上角", L"右上角", L"左下角", L"右下角", L"屏幕中央"}};
     return language == Language::Chinese ? chinese : english;
 }
 
@@ -385,6 +387,15 @@ void QuickSearch::SetClipboardHistory(bool enabled, const std::filesystem::path&
         InvalidateRect(categories_.back(), nullptr, FALSE);
         if (category_ == Category::Clipboard) UpdateResults();
     }
+}
+
+void QuickSearch::SetClipboardPosition(ClipboardPosition position) {
+    const auto value = static_cast<int>(position);
+    if (value < static_cast<int>(ClipboardPosition::TopLeft) || value > static_cast<int>(ClipboardPosition::Center))
+        position = ClipboardPosition::BottomRight;
+    if (clipboardPosition_ == position) return;
+    clipboardPosition_ = position;
+    if (window_ && clipboardOnly_) ResizeToResults();
 }
 
 bool QuickSearch::ConfigureClipboardHotkey(Hotkey shortcut) {
@@ -590,6 +601,56 @@ int QuickSearch::Pixel(int value) const { return MulDiv(value, static_cast<int>(
 int QuickSearch::WindowWidth(const RECT& workArea) const {
     return std::min(Pixel(width_), std::max(1, static_cast<int>(workArea.right - workArea.left) - 2 * Pixel(8)));
 }
+void QuickSearch::ClipboardWindowLimits(const RECT& workArea, int& width, int& minimumHeight, int& maximumHeight) const {
+    const int margin = Pixel(8);
+    const int availableWidth = std::max(1, static_cast<int>(workArea.right - workArea.left) - 2 * margin);
+    const int availableHeight = std::max(1, static_cast<int>(workArea.bottom - workArea.top) - 2 * margin);
+    if (clipboardPosition_ == ClipboardPosition::Center) {
+        width = std::min(Pixel(820), availableWidth);
+        maximumHeight = std::min({Pixel(500), availableHeight, std::max(1, width - Pixel(40))});
+        minimumHeight = std::min(maximumHeight, Pixel(320));
+        return;
+    }
+    maximumHeight = std::min(Pixel(720), availableHeight);
+    width = std::min({Pixel(440), availableWidth, std::max(1, maximumHeight - Pixel(48))});
+    minimumHeight = std::min(maximumHeight, width + Pixel(48));
+}
+
+void QuickSearch::PositionClipboardWindow(const RECT& workArea, int width, int height) {
+    if (!window_) return;
+    const int margin = Pixel(8);
+    const int workWidth = static_cast<int>(workArea.right - workArea.left);
+    const int workHeight = static_cast<int>(workArea.bottom - workArea.top);
+    const int availableWidth = std::max(1, workWidth - 2 * margin);
+    const int availableHeight = std::max(1, workHeight - 2 * margin);
+    width = std::clamp(width, 1, availableWidth);
+    height = std::clamp(height, 1, availableHeight);
+    const int left = static_cast<int>(workArea.left);
+    const int top = static_cast<int>(workArea.top);
+    int x = left + (workWidth - width) / 2;
+    int y = top + (workHeight - height) / 2;
+    switch (clipboardPosition_) {
+    case ClipboardPosition::TopLeft:
+        x = left + margin;
+        y = top + margin;
+        break;
+    case ClipboardPosition::TopRight:
+        x = static_cast<int>(workArea.right) - margin - width;
+        y = top + margin;
+        break;
+    case ClipboardPosition::BottomLeft:
+        x = left + margin;
+        y = static_cast<int>(workArea.bottom) - margin - height;
+        break;
+    case ClipboardPosition::BottomRight:
+        x = static_cast<int>(workArea.right) - margin - width;
+        y = static_cast<int>(workArea.bottom) - margin - height;
+        break;
+    case ClipboardPosition::Center:
+        break;
+    }
+    SetWindowPos(window_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+}
 int QuickSearch::CategoryLeft(int width, int index) const {
     return width - Pixel(listInset + (categorySize + categoryGap) * (static_cast<int>(categories_.size()) - index) - categoryGap);
 }
@@ -637,11 +698,21 @@ void QuickSearch::TogglePanel(bool clipboardOnly) {
             WS_POPUP | WS_CLIPCHILDREN, info.rcWork.left, info.rcWork.top, 640, 480,
             owner_, nullptr, type.hInstance, this);
         if (!window_) throw std::runtime_error("Cannot create search window");
-        const int width = WindowWidth(info.rcWork);
-        const int height = std::min(Pixel(480), static_cast<int>(info.rcWork.bottom - info.rcWork.top - 16));
-        const int x = info.rcWork.left + (info.rcWork.right - info.rcWork.left - width) / 2;
-        const int y = info.rcWork.top + std::max(8L, (info.rcWork.bottom - info.rcWork.top - height) / 4);
-        SetWindowPos(window_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+        clipboardOnly_ = clipboardOnly;
+        category_ = clipboardOnly ? Category::Clipboard : Category::Applications;
+        int width = WindowWidth(info.rcWork);
+        int height = std::min(Pixel(480), static_cast<int>(info.rcWork.bottom - info.rcWork.top - 16));
+        if (clipboardOnly) {
+            int minimumHeight = 0, maximumHeight = 0;
+            ClipboardWindowLimits(info.rcWork, width, minimumHeight, maximumHeight);
+            const int preferredHeight = clipboardPosition_ == ClipboardPosition::Center ? Pixel(440) : Pixel(560);
+            height = std::clamp(preferredHeight, minimumHeight, maximumHeight);
+            PositionClipboardWindow(info.rcWork, width, height);
+        } else {
+            const int x = info.rcWork.left + (info.rcWork.right - info.rcWork.left - width) / 2;
+            const int y = info.rcWork.top + std::max(8L, (info.rcWork.bottom - info.rcWork.top - height) / 4);
+            SetWindowPos(window_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+        }
         Layout(); UpdateResults();
         ShowWindow(window_, SW_SHOW);
         if (edgeWindow_) ShowWindow(edgeWindow_, SW_SHOWNOACTIVATE);
@@ -1365,7 +1436,10 @@ void QuickSearch::ResizeToResults() {
     MONITORINFO monitor{sizeof(monitor), {}, {}, 0};
     if (GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor)) {
         int desiredHeight = Pixel(inputTop) + Pixel(categorySize);
-        const int available = std::max(1, static_cast<int>(monitor.rcWork.bottom - bounds.top - 8));
+        int clipboardWidth = 0, minimumClipboardHeight = 0, maximumClipboardHeight = 0;
+        if (clipboardOnly_) ClipboardWindowLimits(monitor.rcWork, clipboardWidth, minimumClipboardHeight, maximumClipboardHeight);
+        const int available = clipboardOnly_ ? maximumClipboardHeight :
+            std::max(1, static_cast<int>(monitor.rcWork.bottom - bounds.top - 8));
         if (clipboardOnly_) {
             const int fixed = ResultsTop() + Pixel(bottomPadding) + StatusHeight();
             const int space = std::max(0, available - fixed - Pixel(historyActionsHeight));
@@ -1380,8 +1454,12 @@ void QuickSearch::ResizeToResults() {
             const int rows = std::min((count + columns - 1) / columns, Grid() ? maxGridRows : maxRows);
             desiredHeight = ResultsTop() + Pixel(bottomPadding) + StatusHeight() + ResultHeight() * rows;
         }
-        const int height = std::min(desiredHeight, available);
-        if (height != bounds.bottom - bounds.top) {
+        const int height = clipboardOnly_ ? std::clamp(desiredHeight, minimumClipboardHeight, maximumClipboardHeight) :
+            std::min(desiredHeight, available);
+        if (clipboardOnly_) {
+            PositionClipboardWindow(monitor.rcWork, clipboardWidth, height);
+            if (height != bounds.bottom - bounds.top || clipboardWidth != bounds.right - bounds.left) return;
+        } else if (height != bounds.bottom - bounds.top) {
             SetWindowPos(window_, nullptr, 0, 0, bounds.right - bounds.left, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             return;
         }

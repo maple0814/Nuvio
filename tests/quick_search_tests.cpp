@@ -457,6 +457,46 @@ void ClipboardPanelBenchmark(const std::filesystem::path& directory, const SYSTE
         return FALSE;
     }, reinterpret_cast<LPARAM>(&panel));
     Require(panel != nullptr, "open the standalone clipboard panel");
+    const auto checkPanelPosition = [&](dock::ClipboardPosition position) {
+        search.SetClipboardPosition(position);
+        RECT bounds{};
+        Require(GetWindowRect(panel, &bounds) != FALSE, "read the clipboard panel bounds");
+        MONITORINFO monitor{sizeof(monitor)};
+        Require(GetMonitorInfoW(MonitorFromWindow(panel, MONITOR_DEFAULTTONEAREST), &monitor) != FALSE,
+            "read the clipboard panel work area");
+        const int width = bounds.right - bounds.left;
+        const int height = bounds.bottom - bounds.top;
+        const bool center = position == dock::ClipboardPosition::Center;
+        Require(center ? width > height : height > width, "clipboard panel orientation follows its selected position");
+        const int margin = MulDiv(8, static_cast<int>(GetDpiForWindow(panel)), 96);
+        const auto aligned = [](int actual, int expected) { return std::abs(actual - expected) <= 2; };
+        if (position == dock::ClipboardPosition::TopLeft) {
+            Require(aligned(bounds.left, monitor.rcWork.left + margin) && aligned(bounds.top, monitor.rcWork.top + margin),
+                "clipboard panel aligns with the top-left work-area corner");
+        } else if (position == dock::ClipboardPosition::TopRight) {
+            Require(aligned(bounds.right, monitor.rcWork.right - margin) && aligned(bounds.top, monitor.rcWork.top + margin),
+                "clipboard panel aligns with the top-right work-area corner");
+        } else if (position == dock::ClipboardPosition::BottomLeft) {
+            Require(aligned(bounds.left, monitor.rcWork.left + margin) && aligned(bounds.bottom, monitor.rcWork.bottom - margin),
+                "clipboard panel aligns with the bottom-left work-area corner");
+        } else if (position == dock::ClipboardPosition::BottomRight) {
+            Require(aligned(bounds.right, monitor.rcWork.right - margin) && aligned(bounds.bottom, monitor.rcWork.bottom - margin),
+                "clipboard panel aligns with the bottom-right work-area corner");
+        } else {
+            const int panelCenterX = (bounds.left + bounds.right) / 2;
+            const int panelCenterY = (bounds.top + bounds.bottom) / 2;
+            const int workCenterX = (monitor.rcWork.left + monitor.rcWork.right) / 2;
+            const int workCenterY = (monitor.rcWork.top + monitor.rcWork.bottom) / 2;
+            Require(aligned(panelCenterX, workCenterX) && aligned(panelCenterY, workCenterY),
+                "clipboard panel centers in the work area");
+        }
+    };
+    checkPanelPosition(dock::ClipboardPosition::BottomRight);
+    checkPanelPosition(dock::ClipboardPosition::TopLeft);
+    checkPanelPosition(dock::ClipboardPosition::TopRight);
+    checkPanelPosition(dock::ClipboardPosition::BottomLeft);
+    checkPanelPosition(dock::ClipboardPosition::Center);
+    checkPanelPosition(dock::ClipboardPosition::BottomRight);
     SetWindowPos(panel, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     const auto shown = [](HWND window) { return (GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE) != 0; };
     Require(shown(panel), "show the standalone clipboard panel");

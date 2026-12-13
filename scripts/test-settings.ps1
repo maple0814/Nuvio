@@ -263,7 +263,7 @@ function Assert-PanelLayout($panel, [string]$stage) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
         $toggles = @(213,245,248,250,265,280,300,330,353,371,381,383,384,386,387,398,403)
-        $captions = @(200,201,202,204,205,206,207,208,215,216,219,234,241,242,252,253,254,255,256,257,258,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385,389,390,391,394,411,413) + $toggles
+        $captions = @(200,201,202,204,205,206,207,208,215,216,219,234,241,242,252,253,254,255,256,257,258,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385,389,390,391,394,411,413,415) + $toggles
         if ($id -in $captions) {
             $inset = if ($id -ge 200 -and $id -le 208) { 46 } elseif ($id -in $toggles) { 53 } elseif ($id -in @(255,256)) { 92 } elseif ($id -in @(219,394)) { 32 } elseif ($id -in @(234,312)) { 0 } else { 2 }
             $captionWidth = [WinDockSettingsProbe]::CaptionWidth([WinDockSettingsProbe]::GetDlgItem($panel,$id))
@@ -321,6 +321,18 @@ function Assert-ShortcutControls($panel, [int]$page, [string]$language) {
             [void](Send $panel 0x111 ($id -bor (9 -shl 16)) $combo.ToInt64())
             $expected = if ($choice) { $value } else { 0 }
             Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock', $key, -1, $config) -eq $expected) "$key did not persist."
+        }
+        $position = [WinDockSettingsProbe]::GetDlgItem($panel, 416)
+        $positionLabel = [Text.StringBuilder]::new(128)
+        [void][WinDockSettingsProbe]::GetWindowText([WinDockSettingsProbe]::GetDlgItem($panel, 415), $positionLabel, $positionLabel.Capacity)
+        $expectedPositionLabel = if ($language -eq 'zh') { '弹出位置' } else { 'Popup position' }
+        Assert ($positionLabel.ToString() -eq $expectedPositionLabel -and (Send $position 0x146).ToInt32() -eq 5) 'Clipboard position offers five localized choices.'
+        $initialPosition = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'ClipboardPosition', 3, $config)
+        Assert ((Send $position 0x147).ToInt32() -eq $initialPosition) 'Clipboard position loads the saved choice, defaulting to bottom right.'
+        foreach ($choice in 0..4) {
+            [void](Send $position 0x14e $choice)
+            [void](Send $panel 0x111 (416 -bor (9 -shl 16)) $position.ToInt64())
+            Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'ClipboardPosition', -1, $config) -eq $choice) "Clipboard position $choice did not persist."
         }
     }
 }

@@ -17,6 +17,7 @@ inline constexpr UINT quickSearchCatalogMessage = WM_APP + 45;
 inline constexpr UINT quickSearchFilesMessage = WM_APP + 48;
 inline constexpr int minSearchWidth = 420, defaultSearchWidth = 600, maxSearchWidth = 900;
 enum class SearchTheme { System, Light, Dark };
+enum class ClipboardPosition : int { TopLeft, TopRight, BottomLeft, BottomRight, Center };
 struct QuickSearchStrings {
     const wchar_t *title, *description, *enable, *hotkey, *changeHotkey, *recording,
         *invalidHotkey, *conflict, *refresh, *trySearch, *folder, *clearFolder, *folderTitle,
@@ -39,6 +40,8 @@ struct ClipboardStrings {
     const wchar_t* periods[4];
     const wchar_t *reset, *previous, *next, *from, *through, *invalidDates, *viewText, *pin, *unpin;
     const wchar_t *history, *pinnedOnly, *preview, *collapse, *close, *copied, *imageLoading, *imageFailed, *noPins, *anyDate;
+    const wchar_t *position, *positionHint;
+    const wchar_t* positions[5];
 };
 const ClipboardStrings& ClipboardTexts(Language language);
 
@@ -51,6 +54,7 @@ public:
         const std::vector<LaunchEntry>& extra, const std::filesystem::path& directory);
     void SetLanguage(Language language);
     void SetClipboardHistory(bool enabled, const std::filesystem::path& directory = {}, ClipboardRetention retention = {});
+    void SetClipboardPosition(ClipboardPosition position);
     bool ConfigureClipboardHotkey(Hotkey shortcut);
     void ClearHotkeyPresses() { searchHotkey_.ClearPress(); clipboardHotkey_.ClearPress(); }
     bool ClipboardListening() const { return clipboardListening_; }
@@ -96,6 +100,8 @@ private:
     bool ClipboardPinnedOnly() const;
     int ResultsTop() const;
     int ClipboardFooterHeight() const;
+    void ClipboardWindowLimits(const RECT& workArea, int& width, int& minimumHeight, int& maximumHeight) const;
+    void PositionClipboardWindow(const RECT& workArea, int width, int height);
     void RefreshColors();
     void Layout();
     void UpdateShape();
@@ -187,6 +193,7 @@ private:
     DWORD clipboardSequence_ = 0;
     bool clipboardPending_ = false, clipboardInvalidDates_ = false, clipboardQueueFull_ = false, clipboardPreviewVisible_ = false;
     bool clipboardRequested_ = false, clipboardListening_ = false, clipboardOnly_ = false;
+    ClipboardPosition clipboardPosition_ = ClipboardPosition::BottomRight;
     GlobalHotkey clipboardHotkey_{0x5747};
     int clipboardAttempts_ = 0;
     Category category_ = Category::All;
