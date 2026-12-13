@@ -60,6 +60,7 @@ enum ControlId {
     statusTraySection, statusTrayWindows, statusTrayEmpty,
     showStatusBarIconCheck,
     showStatusBarApplicationCheck, showStatusBarWindowTitleCheck,
+    retentionDaysLabel = 411, retentionDays, retentionSizeLabel, retentionSize,
     statusTrayIconFirst = 1000
 };
 // Keep existing page/control IDs stable. Page 2 contains the top status bar.
@@ -84,7 +85,7 @@ bool IsStatusTrayRow(int id) { return id >= statusTrayIconFirst && id < statusTr
 constexpr SettingsBand aboutSupport{32, 196}, aboutUpdates{236, 320};
 constexpr SettingsBand behaviorDisplay{32, 200}, behaviorSystem{240, 316}, behaviorShortcut{356, 432};
 constexpr SettingsBand searchShortcut{6, 120}, searchAppearance{132, 280}, searchSources{320, 432};
-constexpr SettingsBand clipboardShortcut{32, 158}, clipboardStorage{198, 310};
+constexpr SettingsBand clipboardShortcut{32, 158}, clipboardStorage{198, 390};
 constexpr int pinnedListTop = 50, scannedListTop = 94, appListBottom = 358;
 constexpr SettingsBand appSearch{54, 84};
 constexpr int appSearchInset = 88, appSearchLeading = 36, appSearchTrailing = 10, appSearchVertical = 5;
@@ -259,7 +260,7 @@ bool App::ApplyQuickSearch() {
 void App::ApplyClipboard() {
     if (!quickSearch_) return;
     if (clipboardEnabled_ && dockHotkey_.Uses(clipboardShortcut_)) dockHotkey_.Reset();
-    quickSearch_->SetClipboardHistory(clipboardEnabled_, clipboardDirectory_);
+    quickSearch_->SetClipboardHistory(clipboardEnabled_, clipboardDirectory_, clipboardRetention_);
     ApplyHotkey(HotkeyTarget::Clipboard);
 }
 
@@ -826,6 +827,21 @@ void App::CreateSettingsPageControls(HWND window) {
         create(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS | SS_NOPREFIX, clipboardDirectoryValue);
         create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, clipboardChange);
         create(L"BUTTON", L"", WS_TABSTOP | BS_AUTOCHECKBOX, clipboardDoubleTap);
+        const bool zh = language_ == Language::Chinese;
+        const auto limit = [&](int id, const wchar_t* label, const wchar_t* unit, std::vector<unsigned> choices, unsigned current) {
+            create(L"STATIC", label, SS_LEFT, id - 1);
+            const auto combo = create(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, id);
+            if (std::find(choices.begin(), choices.end(), current) == choices.end()) choices.push_back(current);
+            for (const auto value : choices) {
+                const std::wstring name = value ? std::to_wstring(value) + unit : (zh ? L"不限" : L"Unlimited");
+                const auto index = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+                SendMessageW(combo, CB_SETITEMDATA, index, value);
+                if (value == current) SendMessageW(combo, CB_SETCURSEL, index, 0);
+            }
+        };
+        limit(retentionDays, zh ? L"保留时长" : L"Keep history for", zh ? L" 天" : L" days", {0, 7, 30, 90, 365}, clipboardRetention_.days);
+        limit(retentionSize, zh ? L"内容容量上限" : L"Content size limit", L" MiB", {0, 100, 500, 1024, 5120},
+            static_cast<unsigned>(clipboardRetention_.bytes / 1048576));
         create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, clipboardDirectoryChange);
         UpdateQuickSearchSettings();
         break;
@@ -1127,9 +1143,13 @@ void App::LayoutSettings(HWND window, int previousScroll) {
         switchRow(clipboardDoubleTap, clipboardShortcut.top + 90);
         heading(clipboardDirectoryLabel, clipboardStorage);
         place(clipboardDirectoryValue, contentLeft, clipboardStorage.top + 10, contentWidth, rowHeight);
-        place(clipboardSettingsHint, contentLeft, clipboardStorage.top + 59, contentWidth - 154, 50);
-        place(clipboardDirectoryChange, right - 146, clipboardStorage.top + 62, 146, rowHeight);
-        place(clipboardStatus, contentLeft, clipboardStorage.bottom + 12, contentWidth, 38);
+        place(retentionDaysLabel, contentLeft, clipboardStorage.top + 54, contentWidth - controlWidth - 8, rowHeight);
+        place(retentionDays, controlLeft, clipboardStorage.top + 54, controlWidth, 170);
+        place(retentionSizeLabel, contentLeft, clipboardStorage.top + 99, contentWidth - controlWidth - 8, rowHeight);
+        place(retentionSize, controlLeft, clipboardStorage.top + 99, controlWidth, 170);
+        place(clipboardSettingsHint, contentLeft, clipboardStorage.top + 146, contentWidth - 154, 44);
+        place(clipboardDirectoryChange, right - 146, clipboardStorage.top + 148, 146, rowHeight);
+        place(clipboardStatus, contentLeft, clipboardStorage.bottom + 8, contentWidth, 36);
         break;
     }
     place(pageTitle, pageLeft, 0, titleRight - pageLeft, caption);
@@ -1379,7 +1399,7 @@ void App::PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect
         break;
     case 8:
         drawGroup(clipboardShortcut, {42, 84});
-        drawGroup(clipboardStorage, {45});
+        drawGroup(clipboardStorage, {45, 90, 135});
         break;
     }
     if (!clip || clip->top < caption) {
@@ -1547,7 +1567,7 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
             switchHeight * 0.5f + 2, focus, 1.5f);
         return;
     }
-    if (id == colorCombo || id == statusColorCombo || id == monitorCombo) {
+    if (id == colorCombo || id == statusColorCombo || id == monitorCombo || id == retentionDays || id == retentionSize) {
         canvas.Round(bounds, 6, disabled ? railFill : pressed ? pressedFill : hovered ? hover : card);
         canvas.Rim(bounds, 6, focused ? focus : border, focused ? 1.5f : 1.0f);
         const bool color = id == colorCombo || id == statusColorCombo;
@@ -2413,6 +2433,26 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         const int notification = HIWORD(wparam);
+        if ((id == retentionDays || id == retentionSize) && notification == CBN_SELENDOK) {
+            const auto combo = Control(window, id);
+            const auto selected = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+            const auto value = SendMessageW(combo, CB_GETITEMDATA, selected, 0);
+            if (value == CB_ERR) return 0;
+            const auto previous = clipboardRetention_;
+            if (id == retentionDays) clipboardRetention_.days = static_cast<unsigned>(value);
+            else clipboardRetention_.bytes = value * 1048576ULL;
+            try { CommitPanelSettings(); }
+            catch (...) {
+                clipboardRetention_ = previous;
+                const auto old = id == retentionDays ? previous.days : previous.bytes / 1048576;
+                for (int index = 0; index < SendMessageW(combo, CB_GETCOUNT, 0, 0); ++index)
+                    if (static_cast<std::uint64_t>(SendMessageW(combo, CB_GETITEMDATA, index, 0)) == old)
+                        SendMessageW(combo, CB_SETCURSEL, index, 0);
+                throw;
+            }
+            ApplyClipboard();
+            return 0;
+        }
         if (id == clipboardEnable || id == clipboardDirectoryChange) {
             const bool previous = clipboardEnabled_;
             const auto previousDirectory = clipboardDirectory_;

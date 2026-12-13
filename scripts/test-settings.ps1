@@ -263,7 +263,7 @@ function Assert-PanelLayout($panel, [string]$stage) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
         $toggles = @(213,245,248,250,265,280,300,330,353,371,381,383,384,386,387,398,403)
-        $captions = @(200,201,202,204,205,206,207,208,215,216,219,234,241,242,252,253,254,255,256,257,258,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385,389,390,391,394) + $toggles
+        $captions = @(200,201,202,204,205,206,207,208,215,216,219,234,241,242,252,253,254,255,256,257,258,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385,389,390,391,394,411,413) + $toggles
         if ($id -in $captions) {
             $inset = if ($id -ge 200 -and $id -le 208) { 46 } elseif ($id -in $toggles) { 53 } elseif ($id -in @(255,256)) { 92 } elseif ($id -in @(219,394)) { 32 } elseif ($id -in @(234,312)) { 0 } else { 2 }
             $captionWidth = [WinDockSettingsProbe]::CaptionWidth([WinDockSettingsProbe]::GetDlgItem($panel,$id))
@@ -309,6 +309,20 @@ function Assert-ShortcutControls($panel, [int]$page, [string]$language) {
     [void][WinDockSettingsProbe]::GetWindowText($toggle,$label,$label.Capacity)
     $expected = if ($language -eq 'zh') { '双击快捷键唤起' } else { 'Double-press shortcut' }
     Assert ($label.ToString() -eq $expected) "Shortcut mode text on page $page does not match the interface language."
+    if ($page -eq 8) {
+        foreach ($limit in @(@(412,'ClipboardRetentionDays',30), @(414,'ClipboardRetentionMiB',500))) {
+            $id, $key, $value = $limit
+            $combo = [WinDockSettingsProbe]::GetDlgItem($panel, $id)
+            Assert ([WinDockSettingsProbe]::IsWindowVisible($combo) -and (Send $combo 0x146).ToInt32() -eq 5) "Missing $key choices."
+            $initial = if ($language -eq 'zh') { 0 } else { 2 }
+            $choice = 2 - $initial
+            Assert ((Send $combo 0x147).ToInt32() -eq $initial) "Unexpected $key after loading the clipboard page."
+            [void](Send $combo 0x14e $choice)
+            [void](Send $panel 0x111 ($id -bor (9 -shl 16)) $combo.ToInt64())
+            $expected = if ($choice) { $value } else { 0 }
+            Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock', $key, -1, $config) -eq $expected) "$key did not persist."
+        }
+    }
 }
 function Assert-CombinedAppearance($panel) {
     foreach ($id in @(211,290,212,252,253,254,214,219,215,216)) {

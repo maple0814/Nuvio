@@ -41,8 +41,9 @@ Nuvio（原名 WinDock）是 Windows 上的轻量原生 Dock。它可以启动�
 ### 剪贴板历史
 
 1. 在 **设置 → 剪贴板** 打开「启用剪贴板历史」并确认保存目录。MSI 安装版的目录选择器优先定位到安装根目录下的 `ClipboardHistory`，便携版从其配置目录开始选择。剪贴板历史可独立于快捷搜索使用，快捷键也可单独修改。
-2. 在其他应用中复制文本或图片，再按 `Ctrl + Alt + V` 打开历史。输入关键词搜索全文，或组合使用类型和日期筛选。自定义日期支持分别设置起始和截止日期。记录从新到旧排列，每页 50 条，可用「上一页」和「下一页」浏览。使用「重置」清除关键词和筛选条件。
-3. 双击记录或按 `Enter` 复制回系统剪贴板，再切回目标应用粘贴。选中文本后按 `F2` 或右键选「查看全文」。右键「复制」会保留记录，「剪切」会在复制成功后移除记录，「删除」只移除历史记录。
+2. 在其他应用中复制文本或图片，再按 `Ctrl + Alt + V` 打开历史。用 `Ctrl + F` 聚焦搜索框，输入关键词搜索全文，可同时按类型、日期和「只看置顶」筛选。自定义日期支持分别设置起始和截止日期。「重置」清除全部筛选和关键词。置顶记录排在最前面，各组按时间倒序排列。每页 50 条，多页时用标题栏箭头翻页。
+3. 用 `↑` / `↓` 选择记录，`Ctrl + P` 置顶或取消置顶。按 `F2` 展开文本全文或图片预览，切换记录时预览会同步更新。再按 `F2` 或 `Esc` 收起预览。
+4. 点击「复制」保留窗口，方便继续浏览。双击记录或按 `Enter` 复制并关闭窗口，再切回目标应用粘贴。右键「剪切」会在复制成功后移除记录，「删除」只移除历史记录。
 
 文本和图片保存在所选目录，重启后仍可查询。关闭功能会暂停录制，切换目录后旧记录保留在原目录。历史文件为本地明文，建议选用仅自己可访问的目录。
 
@@ -52,6 +53,7 @@ Nuvio（原名 WinDock）是 Windows 上的轻量原生 Dock。它可以启动�
 - 快捷搜索宽度可设为 420–900 DIP，默认 600，实际宽度受屏幕工作区限制。快捷搜索与剪贴板共用浅色、深色和跟随系统三种主题。快捷搜索中的「添加应用目录」用于补充所选目录内的 EXE 和快捷方式。
 - 安装版在 `%LOCALAPPDATA%\WinDock` 保存 `prototype.ini` 和 `pins.ini`。便携版在 EXE 同目录的 `WinDockData` 保存这些文件。备份时请同时保留所选的剪贴板历史目录。
 - 剪贴板历史用 `history.sqlite3` 保存文本、时间和置顶状态，`images` 保存原图及缩略图。首次打开旧目录时会自动导入 `history.jsonl`，已导入的记录从旧文件移除，无法解析或内容冲突的行原样保留。删除时遇到被占用的图片，后台会定期重试，重启后也会继续清理。
+- 在「设置 → 剪贴板」中可设置保留时长和内容容量上限，默认均为不限。启用后会立即清理过期内容，超出容量时按从旧到新的顺序永久删除未置顶的记录。置顶记录免于清理。容量按未置顶文本的 UTF-8 字节数和图片、缩略图文件大小计算，数据库索引和文件结构另占空间。
 - 图片可按「图片」或尺寸（如 `1920×1080`）搜索。每条文本最多 32,768 个 UTF-16 代码单元，单张图片解码后最多 64 MiB。系统剪贴板中的文件和标记为不进入历史的内容会跳过。
 
 ## 开发介绍
@@ -96,7 +98,7 @@ Nuvio 使用 C++20 和 Win32。Direct2D 绘制 Dock 与设置界面，DirectWrit
 
 ### 配置与兼容性
 
-- 核心设置位于 `prototype.ini` 的 `[Dock]` 下。应用搜索使用 `QuickSearchEnabled`、`SearchHorizontal`、`SearchWidth`、`SearchTheme`、`SearchHotkeyModifiers`、`SearchHotkeyKey` 和 `SearchAppDirectory`。应用元数据保存到 `quick-search-v2.cache`，后台读取与校验。剪贴板使用 `SearchClipboardEnabled`、`ClipboardHistoryDirectory` 与独立的 `ClipboardHotkeyModifiers`、`ClipboardHotkeyKey`。
+- 核心设置位于 `prototype.ini` 的 `[Dock]` 下。应用搜索使用 `QuickSearchEnabled`、`SearchHorizontal`、`SearchWidth`、`SearchTheme`、`SearchHotkeyModifiers`、`SearchHotkeyKey` 和 `SearchAppDirectory`。应用元数据保存到 `quick-search-v2.cache`，后台读取与校验。剪贴板使用 `SearchClipboardEnabled`、`ClipboardHistoryDirectory` 与独立的 `ClipboardHotkeyModifiers`、`ClipboardHotkeyKey`。`ClipboardRetentionDays` 和 `ClipboardRetentionMiB` 分别以天和 MiB 为单位，`0` 表示不限。
 - `ShowSettingsItem` 和 `ShowDesktopItem` 控制两个系统入口。`ShowTrayIcon` 和 `FollowMouseMonitor` 默认开启。鼠标触底触发的目标显示器只在本次运行中使用，`Monitor` 仍作为启动位置和屏幕断开时的回退位置。
 - `pins.ini` 使用版本 1。升级时保留原有固定项，将旧自定义文件夹入口转为普通固定项，并用 `FolderShortcutMigrated=1` 记录迁移。配置优先用临时文件替换，固定项在遇到跨设备错误时改用带 `pins.ini.bak` 备份的复制流程。遇到未知配置版本时会报告错误并保留原文件。
 

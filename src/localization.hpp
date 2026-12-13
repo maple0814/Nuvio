@@ -180,7 +180,7 @@ inline const UiStrings& Texts(Language language) {
         L"For file search, open Settings > Quick Search > Download Everything. Choose an installer or portable version from the official site, then launch Everything and wait for its index to finish.\r\n\r\n"
         L"Clipboard history\r\n"
         L"Enable history in Clipboard settings and choose a folder. Copy text or images, then press Ctrl + Alt + V or click the Clipboard icon in Quick Search. Both shortcuts can be changed in Settings.\r\n"
-        L"Search by keyword and filter by type or date. Double-click or press Enter to copy. Select a text record and press F2 to read it in full. Right-click to copy, cut, or delete a record. Turning history off pauses recording and keeps saved entries.\r\n\r\n"
+        L"Press Ctrl + F to search. Filter by type, date or pinned items. Ctrl + P toggles pinning. F2 shows or hides text and image previews. Click Copy to keep browsing, or double-click or press Enter to copy and close. Right-click to cut or delete. Turning history off pauses recording and keeps saved entries.\r\n\r\n"
         L"Updates\r\n"
         L"Nuvio checks on startup. Use Help & about > Check for updates to check manually. With a per-user installation, quit and reopen Nuvio once the update has downloaded. For the portable edition, quit and replace the EXE with the new download.",
         L"Cannot open:",
@@ -258,7 +258,7 @@ inline const UiStrings& Texts(Language language) {
         L"要搜索文件，请在「设置 → 快捷搜索」中点击「下载 Everything」，从官网下载安装版或便携版。启动 Everything 后，等待索引完成。\r\n\r\n"
         L"剪贴板历史\r\n"
         L"在剪贴板设置中启用历史并选择目录。复制文本或图片后，按 Ctrl + Alt + V 或点击快捷搜索中的剪贴板图标打开历史。两个快捷键都可在各自的设置页修改。\r\n"
-        L"输入关键词搜索，或按类型和日期筛选。双击记录或按 Enter 复制。选中文本记录后按 F2 查看全文，右键可复制、剪切或删除记录。关闭功能会暂停录制并保留已有记录。\r\n\r\n"
+        L"按 Ctrl + F 搜索，可组合使用类型、日期和「只看置顶」筛选。Ctrl + P 切换置顶，F2 展开或收起文本和图片预览。点击「复制」可继续浏览，双击记录或按 Enter 复制并关闭。右键可剪切或删除。关闭功能会暂停录制并保留已有记录。\r\n\r\n"
         L"检查更新\r\n"
         L"Nuvio 启动时自动检查更新，也可在「帮助与关于 → 检查更新」手动检查。当前用户安装版下载更新后，退出并重新打开 Nuvio 即可应用。便携版下载新版后，退出并替换 EXE。",
         L"无法打开：",

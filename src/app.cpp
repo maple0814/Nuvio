@@ -422,6 +422,8 @@ void App::LoadSettings() {
     searchAppDirectory_ = searchDirectory;
     GetPrivateProfileStringW(L"Dock", L"ClipboardHistoryDirectory", L"", searchDirectory, 32768, configPath_.c_str());
     clipboardDirectory_ = searchDirectory;
+    clipboardRetention_.days = GetPrivateProfileIntW(L"Dock", L"ClipboardRetentionDays", 0, configPath_.c_str());
+    clipboardRetention_.bytes = GetPrivateProfileIntW(L"Dock", L"ClipboardRetentionMiB", 0, configPath_.c_str()) * 1048576ULL;
     if (!clipboardDirectory_.is_absolute()) clipboardDirectory_.clear();
     if (clipboardDirectory_.empty()) clipboardEnabled_ = false;
     const UINT size = GetPrivateProfileIntW(L"Dock", L"IconSize", 54, configPath_.c_str());
@@ -565,6 +567,8 @@ void App::SaveSettings() {
         {L"QuickSearchEnabled", quickSearchEnabled_ ? L"1" : L"0"},
         {L"SearchClipboardEnabled", clipboardEnabled_ ? L"1" : L"0"},
         {L"ClipboardHistoryDirectory", clipboardDirectory_.wstring()},
+        {L"ClipboardRetentionDays", std::to_wstring(clipboardRetention_.days)},
+        {L"ClipboardRetentionMiB", std::to_wstring(clipboardRetention_.bytes / 1048576)},
         {L"DockHotkeyModifiers", std::to_wstring(dockShortcut_.modifiers)},
         {L"DockHotkeyKey", std::to_wstring(dockShortcut_.key)},
         {L"DockHotkeyDoubleTap", dockShortcut_.doubleTap ? L"1" : L"0"},

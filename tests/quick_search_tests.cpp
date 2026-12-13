@@ -505,6 +505,7 @@ void ClipboardPanelBenchmark(const std::filesystem::path& directory, const SYSTE
                 surface.previous = SelectObject(surface.dc, surface.bitmap);
                 Require(surface.previous != nullptr, "select the off-screen paint surface");
             }
+            if (!rows) return std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
             const COLORREF emptyPixel = RGB(199, 43, 188);
             SetPixelV(surface.dc, 7, 7, emptyPixel);
             SendMessageW(list, WM_PRINT, reinterpret_cast<WPARAM>(surface.dc), PRF_CLIENT | PRF_ERASEBKGND);
@@ -555,17 +556,51 @@ void ClipboardPanelBenchmark(const std::filesystem::path& directory, const SYSTE
     std::wstring fullText(sample.size() + 20, L'\0');
     fullText.resize(GetWindowTextW(GetDlgItem(panel, 116), fullText.data(), static_cast<int>(fullText.size())));
     Require(fullText == sample + L" #250", "preview displays the complete original text");
+    MSG selectPrevious{input, WM_KEYDOWN, VK_UP};
+    Require(search.PreTranslate(selectPrevious), "move selection while the full preview is open");
+    const auto previewContents = [&] {
+        std::wstring value(sample.size() + 20, L'\0');
+        value.resize(GetWindowTextW(GetDlgItem(panel, 116), value.data(), static_cast<int>(value.size())));
+        return value;
+    };
+    Require(previewContents() == sample + L" #251", "the preview follows keyboard navigation");
+    SendMessageW(list, LB_SETCURSEL, 24, 0);
+    SendMessageW(panel, WM_COMMAND, MAKEWPARAM(102, LBN_SELCHANGE), reinterpret_cast<LPARAM>(list));
+    Require(previewContents() == fullText, "the preview follows list selection notifications");
     const auto imageAt = Clock::now();
     SetWindowTextW(input, L"图片 2×1");
     select(type, 2);
     const auto imageMs = waitForPage(imageAt, 25, 25);
+    const auto sequence = GetClipboardSequenceNumber();
+    const auto view = GetDlgItem(panel, 119);
+    click(119);
+    wchar_t buttonText[32]{};
+    GetWindowTextW(view, buttonText, static_cast<int>(std::size(buttonText)));
+    Require(std::wstring_view(buttonText) == L"Collapse" && !shown(GetDlgItem(panel, 116)), "preview an image without a text field");
+    Require(search.PreTranslate(preview) && GetClipboardSequenceNumber() == sequence, "F2 closes image preview without copying the image");
+    Require(!shown(GetDlgItem(panel, 114)) && !shown(GetDlgItem(panel, 115)), "single-page results hide the pager");
+    RemovePropW(panel, L"Nuvio.ClipboardResults");
+    click(120);
+    waitForPage(Clock::now(), 25, 25);
+    const auto pins = GetDlgItem(panel, 118);
+    SendMessageW(pins, BM_CLICK, 0, 0);
+    waitForPage(Clock::now(), 1, 1);
+    Require(SendMessageW(pins, BM_GETCHECK, 0, 0) == BST_CHECKED, "pinned only combines with keyword, type and date");
+    click(119);
+    click(120);
+    waitForPage(Clock::now(), 0, 0);
+    Require(!shown(view) && !shown(GetDlgItem(panel, 120)) && !shown(GetDlgItem(panel, 121)), "unpinning the last match hides all selection actions");
+    SendMessageW(pins, BM_CLICK, 0, 0);
+    waitForPage(Clock::now(), 25, 25);
     const auto clearedAt = Clock::now();
     SetWindowTextW(input, L"");
     waitForPage(clearedAt, 25, 25);
     const auto resetAt = Clock::now();
+    SendMessageW(pins, BM_CLICK, 0, 0);
     click(110);
     const auto resetMs = waitForPage(resetAt, 500, 50);
-    Require(!shown(from) && !shown(until), "reset clears date, type and keyword filters");
+    Require(!shown(from) && !shown(until) && SendMessageW(pins, BM_GETCHECK, 0, 0) == BST_UNCHECKED,
+        "reset clears date, type, keyword and pin filters");
     const auto printControl = [&](HWND control) {
         RECT bounds{};
         GetClientRect(control, &bounds);
@@ -614,6 +649,44 @@ void ClipboardPanelBenchmark(const std::filesystem::path& directory, const SYSTE
         for (std::size_t index = 0; index < light.size(); ++index)
             Require(light[index] != dark[index], "apply theme colors to filters, buttons and popup options");
     }
+    select(type, 1);
+    waitForPage(Clock::now(), 450, 50);
+    click(114);
+    waitForPage(Clock::now(), 450, 50);
+    SendMessageW(list, LB_SETCURSEL, 24, 0);
+    Require(search.PreTranslate(preview) && shown(GetDlgItem(panel, 116)), "preview a text on the second page");
+    const auto expected = previewContents();
+    const auto togglePin = [&](wchar_t key) {
+        // The English menu accepts P for Pin and U for Unpin on the isolated desktop.
+        RemovePropW(panel, L"Nuvio.ClipboardResults");
+        PostMessageW(panel, WM_CHAR, key, 0);
+        const auto timer = SetTimer(panel, 900, 1000, [](HWND, UINT, UINT_PTR, DWORD) { EndMenu(); });
+        SendMessageW(panel, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(list), -1);
+        KillTimer(panel, timer);
+        waitForPage(Clock::now(), 450, 50);
+        GetWindowTextW(GetDlgItem(panel, 115), page, static_cast<int>(std::size(page)));
+    };
+    togglePin(L'P');
+    Require(std::wstring_view(page).ends_with(L"1 / 9") && SendMessageW(list, LB_GETCURSEL, 0, 0) == 0 &&
+        previewContents() == expected, "pinning moves the selected entry and its preview to the first page");
+    togglePin(L'U');
+    Require(std::wstring_view(page).ends_with(L"2 / 9") && SendMessageW(list, LB_GETCURSEL, 0, 0) == 24 &&
+        previewContents() == expected, "unpinning restores both selection and preview on the original page");
+    click(121);
+    GetWindowTextW(GetDlgItem(panel, 121), buttonText, static_cast<int>(std::size(buttonText)));
+    Require(IsWindow(panel) && std::wstring_view(buttonText) == L"Copied" && GetClipboardSequenceNumber() != sequence,
+        "the copy button acknowledges success and keeps history open");
+    Require(search.PreTranslate(selectNext), "change selection after copying");
+    GetWindowTextW(GetDlgItem(panel, 121), buttonText, static_cast<int>(std::size(buttonText)));
+    Require(std::wstring_view(buttonText) == L"Copy" && search.PreTranslate(selectPrevious), "clear feedback when selection changes");
+    MSG enter{input, WM_KEYDOWN, VK_RETURN};
+    Require(!expected.empty() && search.PreTranslate(enter) && OpenClipboard(desktop.owner), "copy the selected entry with Enter");
+    const auto text = GetClipboardData(CF_UNICODETEXT);
+    const auto copied = static_cast<const wchar_t*>(GlobalLock(text));
+    const bool same = copied && expected == copied;
+    if (copied) GlobalUnlock(text);
+    CloseClipboard();
+    Require(same, "Enter copies the complete preview to the isolated clipboard");
     std::cout << "Clipboard panel 500 records, through forced paint: open " << openMs << " ms, text+type+date " << filteredMs
         << " ms, image+date " << imageMs << " ms, reset " << resetMs << " ms\n";
 }

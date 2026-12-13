@@ -87,6 +87,13 @@ public static class QuickSearchProbe {
         return result;
     }
     public static string Text(IntPtr window) { var value = new StringBuilder(4096); GetWindowText(window, value, value.Capacity); return value.ToString(); }
+    public static string EditText(IntPtr window) {
+        // GetWindowText cannot retrieve the content of another process's edit control.
+        int length = SendMessage(window, 0x000e, IntPtr.Zero, IntPtr.Zero).ToInt32();
+        var value = new StringBuilder(length + 1);
+        ReadText(window, 0x000d, new IntPtr(value.Capacity), value);
+        return value.ToString();
+    }
     public static string ListItemText(IntPtr window, int index) {
         var item = new IntPtr(index);
         int length = SendMessage(window, 0x018a, item, IntPtr.Zero).ToInt32();
@@ -199,7 +206,7 @@ function Send($window, [uint32]$message, [long]$wparam = 0, [long]$lparam = 0) {
     [QuickSearchProbe]::SendMessage($window, $message, [IntPtr]$wparam, [IntPtr]$lparam)
 }
 function Click($window, [int]$id) { [void](Send ([QuickSearchProbe]::GetDlgItem($window,$id)) 0xf5) }
-function Invoke-ClipboardMenu($list, [int]$row, [int]$command, [int]$items = 4) {
+function Invoke-ClipboardMenu($list, [int]$row, [int]$command, [int]$items = 5) {
     $point = [QuickSearchProbe]::ItemPoint($list,$row)
     [void][QuickSearchProbe]::PostMessage($list,0x0204,[IntPtr]2,$point)
     [void][QuickSearchProbe]::PostMessage($list,0x0205,[IntPtr]::Zero,$point)
@@ -498,7 +505,9 @@ try {
     [void][QuickSearchProbe]::UnregisterHotKey([IntPtr]::Zero,0x5740)
     Click $panel 208
     Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,234)) -eq '剪贴板' -and
-        [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,358)) -match '暂停记录') 'Clipboard has a localized settings tab and retention notice'
+        [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,358)) -match '删除.*未置顶' -and
+        [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,411)) -eq '保留时长' -and
+        [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,413)) -eq '内容容量上限') 'Clipboard has a localized settings tab and retention notice'
     Assert ((Send ([QuickSearchProbe]::GetDlgItem($panel,353)) 0x00f0).ToInt32() -eq 0 -and
         [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,355)) -eq 'Ctrl + Alt + V') 'Clipboard is off by default and has its own shortcut'
     Assert ([QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,3,0x56)) 'Disabled clipboard does not reserve its shortcut'
@@ -531,7 +540,9 @@ try {
     [QuickSearchProbe]::Capture($panel,(Join-Path $outputFolder 'settings-en.png'))
     Click $panel 208
     Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,234)) -eq 'Clipboard' -and
-        [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,353)) -eq 'Enable clipboard history') 'Clipboard settings follow the UI language'
+        [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,353)) -eq 'Enable clipboard history' -and
+        [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,411)) -eq 'Keep history for' -and
+        [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($panel,413)) -eq 'Content size limit') 'Clipboard settings follow the UI language'
     Click $panel 201; Click $panel 216; Click $panel 207
     [void](Send $panel 0x0010)
     Sample-Resources 'enabled_hidden'
@@ -596,6 +607,29 @@ try {
         Invoke-ClipboardMenu $list 0 1
         Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 2 -and [Windows.Forms.Clipboard]::GetText() -ceq $secondClip } 'Right-click Copy did not complete.'
         Assert ([Windows.Forms.Clipboard]::GetText() -ceq $secondClip -and (Send $list 0x018b).ToInt32() -eq 2) 'Right-click Copy targets the clicked entry and keeps it in history'
+        $original = [QuickSearchProbe]::ListItemText($list,1)
+        Invoke-ClipboardMenu $list 1 4
+        Wait-DockTestState { (Send $list 0x0188).ToInt32() -eq 0 -and [QuickSearchProbe]::ListItemText($list,0) -ceq $original } 'Pin did not move the selected entry to the top.'
+        Click $search 118
+        Wait-DockTestState { [QuickSearchProbe]::GetProp($search,'Nuvio.ClipboardResults') -eq [IntPtr]2 } 'Pinned-only filter did not complete.'
+        Assert ([QuickSearchProbe]::ListItemText($list,0) -ceq $original -and
+            ![QuickSearchProbe]::IsWindowVisible([QuickSearchProbe]::GetDlgItem($search,115))) 'Pinned-only view shows the matching item and hides the pager'
+        Click $search 121
+        Assert ([QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($search,121)) -eq '已复制' -and
+            [Windows.Forms.Clipboard]::GetText() -ceq $firstClip) 'Copy button restores the original text and acknowledges success in the open panel'
+        Click $search 110
+        Wait-DockTestState { [QuickSearchProbe]::GetProp($search,'Nuvio.ClipboardResults') -eq [IntPtr]3 } 'Reset did not restore both entries.'
+        [QuickSearchProbe]::Keys(113)
+        $preview = [QuickSearchProbe]::GetDlgItem($search,116)
+        Wait-DockTestState { [QuickSearchProbe]::IsWindowVisible($preview) } 'The pinned entry preview did not open.'
+        Invoke-ClipboardMenu $list 0 4
+        Wait-DockTestState { (Send $list 0x0188).ToInt32() -eq 1 -and [QuickSearchProbe]::ListItemText($list,1) -ceq $original } 'Unpin did not follow the selected entry.'
+        Assert ([QuickSearchProbe]::EditText($preview) -ceq $firstClip) 'Unpin keeps the preview and selection together'
+        [QuickSearchProbe]::Keys(13); Wait-Closed $search
+        Assert ([Windows.Forms.Clipboard]::GetText() -ceq $firstClip) 'Enter copies exactly the previewed entry after unpinning'
+        $search = Open-Search @(0x77)
+        $list = [QuickSearchProbe]::GetDlgItem($search,102)
+        Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 2 } 'Clipboard did not reopen after Enter.'
         Invoke-ClipboardMenu $list 1 0
         Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 } 'Right-click Cut did not remove the copied entry.'
         Assert ([Windows.Forms.Clipboard]::GetText() -ceq $firstClip) 'Right-click Cut copies the original text before removing the entry'
@@ -621,6 +655,11 @@ try {
             $point = [QuickSearchProbe]::ItemPoint($list,0)
             [Windows.Forms.Clipboard]::SetText($secondClip)
             Wait-DockTestState { [QuickSearchProbe]::GetProp($search,'Nuvio.ClipboardResults') -eq [IntPtr]2 } 'Image row did not render after replacing the system clipboard.'
+            Click $search 119
+            Wait-DockTestState { [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($search,119)) -eq '收起' } 'Image preview did not open.'
+            Assert ([Windows.Forms.Clipboard]::GetText() -ceq $secondClip) 'Displaying an image preview preserves the current clipboard text'
+            [QuickSearchProbe]::Keys(27)
+            Wait-DockTestState { [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($search,119)) -eq '预览' } 'Escape did not close the image preview.'
             [void][QuickSearchProbe]::PostMessage($list,0x0203,[IntPtr]1,$point)
             Wait-Closed $search
             Assert (Test-ClipboardImage $fixtureImage) 'Double-click restores the image dimensions, orientation and pixel colors'
@@ -635,11 +674,11 @@ try {
             Assert ([QuickSearchProbe]::Text($search) -eq '剪贴板') 'The clipboard SVG opens the same image and text history'
             Set-Query $search '23×17'
             [Windows.Forms.Clipboard]::SetText($secondClip)
-            Invoke-ClipboardMenu $list 0 1 3
+            Invoke-ClipboardMenu $list 0 1
             Wait-DockTestState { (Test-ClipboardImage $fixtureImage) } 'Right-click Copy did not restore the image.'
             Assert ((Send $list 0x018b).ToInt32() -eq 1) 'Right-click Copy keeps the image in history'
             [Windows.Forms.Clipboard]::SetText($secondClip)
-            Invoke-ClipboardMenu $list 0 0 3
+            Invoke-ClipboardMenu $list 0 0
             Wait-DockTestState { [QuickSearchProbe]::GetProp($search,'Nuvio.ClipboardResults') -eq [IntPtr]1 } 'Right-click Cut did not remove the image.'
             Assert (Test-ClipboardImage $fixtureImage) 'Right-click Cut restores the image before removing it'
             [void](Send $search 0x0010)

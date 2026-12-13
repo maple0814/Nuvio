@@ -61,6 +61,17 @@ inline SettingsPalette SettingsColors() {
     return {RGB(232, 240, 245), RGB(24, 44, 60), RGB(81, 102, 119), RGB(0, 108, 132),
         RGB(220, 241, 246), RGB(235, 240, 244), RGB(121, 139, 154)};
 }
+struct ClipboardPalette {
+    COLORREF paper, card, ink, secondary, line, accent, tint, hover, actionText, link, linkTint;
+};
+inline ClipboardPalette ClipboardColors(bool dark) {
+    if (highContrast) return {background, background, text, text, text, accent, accent, background, panelSelectedText, text, background};
+    if (dark) return {RGB(25, 34, 43), RGB(33, 45, 55), RGB(236, 244, 249), RGB(167, 191, 205), RGB(60, 79, 92),
+        RGB(104, 214, 227), RGB(26, 73, 87), RGB(43, 61, 74), RGB(10, 44, 52), RGB(172, 192, 255), RGB(50, 64, 96)};
+    const auto settings = SettingsColors();
+    return {panelBackground, panelCard, settings.ink, settings.secondary, panelControlBorder, settings.accent,
+        settings.tint, settings.rail, panelCard, RGB(62, 84, 162), RGB(234, 239, 255)};
+}
 inline void RefreshPalette() {
     HIGHCONTRASTW contrast{sizeof(HIGHCONTRASTW), 0, nullptr};
     SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0);

@@ -210,6 +210,7 @@ private:
     Hotkey dockShortcut_{MOD_CONTROL | MOD_ALT, 'D'};
     GlobalHotkey dockHotkey_{0x5749};
     std::filesystem::path searchAppDirectory_, clipboardDirectory_;
+    ClipboardRetention clipboardRetention_;
     HFONT settingsFont_ = nullptr;
     HFONT settingsTitleFont_ = nullptr;
     HBRUSH settingsBackground_ = nullptr;

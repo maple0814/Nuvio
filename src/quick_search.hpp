@@ -35,9 +35,10 @@ struct QuickSearchStrings {
 const QuickSearchStrings& SearchTexts(Language language);
 struct ClipboardStrings {
     const wchar_t *directory, *chooseDirectory, *selectDirectory, *noDirectory, *directoryError, *loading, *writeFailed;
-    const wchar_t* kinds[3];
+    const wchar_t* kinds[4];
     const wchar_t* periods[4];
-    const wchar_t *reset, *previous, *next, *from, *through, *invalidDates, *viewText;
+    const wchar_t *reset, *previous, *next, *from, *through, *invalidDates, *viewText, *pin, *unpin;
+    const wchar_t *history, *pinnedOnly, *preview, *collapse, *close, *copied, *imageLoading, *imageFailed, *noPins, *anyDate;
 };
 const ClipboardStrings& ClipboardTexts(Language language);
 
@@ -49,7 +50,7 @@ public:
     bool Configure(bool enabled, Hotkey shortcut, const std::filesystem::path& cache,
         const std::vector<LaunchEntry>& extra, const std::filesystem::path& directory);
     void SetLanguage(Language language);
-    void SetClipboardHistory(bool enabled, const std::filesystem::path& directory = {});
+    void SetClipboardHistory(bool enabled, const std::filesystem::path& directory = {}, ClipboardRetention retention = {});
     bool ConfigureClipboardHotkey(Hotkey shortcut);
     void ClearHotkeyPresses() { searchHotkey_.ClearPress(); clipboardHotkey_.ClearPress(); }
     bool ClipboardListening() const { return clipboardListening_; }
@@ -67,10 +68,11 @@ public:
     bool Available() const { return searchHotkey_.Registered(); }
     std::size_t ApplicationCount() const { return index_ ? index_->size() : 0; }
 private:
-    enum class ClipboardAction { Cut = 1, Copy, Delete, View };
+    enum class ClipboardAction { Cut = 1, Copy, Delete, View, Pin };
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK EditProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK ListProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data);
+    static LRESULT CALLBACK DateProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data);
     static LRESULT CALLBACK ScrollbarProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data);
     LRESULT Message(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     void CreateControls();
@@ -87,8 +89,11 @@ private:
     void LayoutClipboardControls(int width, int bottom);
     void RequestClipboardPage(bool reset);
     void ApplyClipboardPage();
-    void SetClipboardPreview(const wchar_t* text);
+    void UpdateClipboardSelection();
+    void ToggleClipboardPreview();
+    void ClearClipboardFeedback();
     int ClipboardPeriod() const;
+    bool ClipboardPinnedOnly() const;
     int ResultsTop() const;
     int ClipboardFooterHeight() const;
     void RefreshColors();
@@ -111,6 +116,8 @@ private:
     void PaintScrollbar(const glass::ControlPaint& item);
     void PaintResults(const DRAWITEMSTRUCT& item);
     void PaintCategory(const DRAWITEMSTRUCT& item);
+    void PaintClipboardPanel(glass::Canvas& canvas, const RECT& bounds);
+    void PaintClipboardRow(glass::Canvas& canvas, std::size_t index, float width, bool selected);
     void PaintClipboardControl(const glass::ControlPaint& item);
     void PaintClipboardOption(const DRAWITEMSTRUCT& item);
     void PaintResult(glass::Canvas& canvas, std::size_t index, float width, bool selected);
@@ -153,6 +160,7 @@ private:
         std::shared_ptr<const ClipboardRecord> clipboard;
         std::optional<IconImage> thumbnail;
         bool file = false;
+        std::wstring detail;
     };
     std::vector<Result> results_;
     std::unique_ptr<ClipboardLogWorker> clipboardHistory_;
@@ -161,6 +169,11 @@ private:
     HWND clipboardType_ = nullptr, clipboardPeriod_ = nullptr, clipboardReset_ = nullptr;
     HWND clipboardFrom_ = nullptr, clipboardUntil_ = nullptr, clipboardFromLabel_ = nullptr, clipboardUntilLabel_ = nullptr;
     HWND clipboardPrevious_ = nullptr, clipboardNext_ = nullptr, clipboardPageLabel_ = nullptr, clipboardPreview_ = nullptr;
+    HWND clipboardPinned_ = nullptr, clipboardView_ = nullptr, clipboardPin_ = nullptr, clipboardCopy_ = nullptr, clipboardClose_ = nullptr;
+    bool clipboardCopied_ = false, previewLoading_ = false;
+    std::string previewId_;
+    std::optional<IconImage> previewImage_;
+    int previewHeight_ = 0;
     std::uint64_t clipboardRevision_ = 0;
     std::size_t clipboardPage_ = 0, clipboardCount_ = 0;
     std::uint64_t restoreToken_ = 0;
