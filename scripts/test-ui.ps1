@@ -11,12 +11,6 @@ $root = Split-Path -Parent $PSScriptRoot
 if (!$Output) { $Output = Join-Path $root ('out\reports\ui-' + $Preset + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff')) }
 $Output = [IO.Path]::GetFullPath($Output)
 if (Get-Process -Name Nuvio,WinDock -ErrorAction SilentlyContinue) { throw 'Close Nuvio and any older WinDock instance before starting the UI suite.' }
-if ($Suite -contains 'quick-search') {
-    $backendRunning = [bool](Get-Process Everything -ErrorAction SilentlyContinue)
-    if ($backendRunning -ne [bool]$IndexedFixture) {
-        throw 'Use -IndexedFixture with the prepared Everything index, or close Everything to verify degraded search.'
-    }
-}
 [void][IO.Directory]::CreateDirectory($Output)
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $summary = foreach ($name in $Suite) {

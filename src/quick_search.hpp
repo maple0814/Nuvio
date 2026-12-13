@@ -128,6 +128,7 @@ private:
     void PaintClipboardOption(const DRAWITEMSTRUCT& item);
     void PaintResult(glass::Canvas& canvas, std::size_t index, float width, bool selected);
     void UpdateStatus();
+    void RecordSearchInputPaintLatency();
     void RestartCatalog();
     int Pixel(int value) const;
     int WindowWidth(const RECT& workArea) const;
@@ -211,6 +212,7 @@ private:
     std::vector<LaunchEntry> extra_;
     std::filesystem::path cache_, directory_;
     std::chrono::steady_clock::time_point lastRefresh_{};
+    std::chrono::steady_clock::time_point searchInputStarted_{};
     Language language_ = Language::English;
     GlobalHotkey searchHotkey_{0x5744};
     bool failed_ = false, composing_ = false, opening_ = false;

@@ -413,20 +413,29 @@ LayeredSurface::~LayeredSurface() {
     if (bitmap_) DeleteObject(bitmap_);
     if (dc_) DeleteDC(dc_);
 }
-std::optional<COLORREF> LayeredSurface::BackdropColor(HDC screen, POINT origin, LONG x, LONG y) const {
-    if (!screen || x < 0 || x >= size_.cx || y < 0 || y >= size_.cy) return {};
-    const COLORREF composite = GetPixel(screen, origin.x + x, origin.y + y);
-    if (composite == CLR_INVALID) return {};
-    if (!presentedAt_ || origin.x != presentedAt_->x || origin.y != presentedAt_->y) return composite;
+bool LayeredSurface::CaptureDesktop(POINT origin) {
+    const HDC screen = GetDC(nullptr);
+    if (!screen) return false;
+    const BOOL copied = BitBlt(dc_, 0, 0, size_.cx, size_.cy, screen, origin.x, origin.y, SRCCOPY | CAPTUREBLT);
+    ReleaseDC(nullptr, screen);
+    // Finish the GDI write before accessing the DIB pixels directly.
+    return copied && GdiFlush();
+}
+std::optional<COLORREF> LayeredSurface::BackdropColor(const LayeredSurface& desktop, POINT origin, LONG x, LONG y) const {
+    if (desktop.size_.cx != size_.cx || desktop.size_.cy != size_.cy || x < 0 || x >= size_.cx || y < 0 || y >= size_.cy) return {};
+    const auto index = static_cast<std::size_t>(y) * size_.cx + x;
+    const auto& composite = desktop.pixels_[index];
+    if (!presentedAt_ || origin.x != presentedAt_->x || origin.y != presentedAt_->y)
+        return RGB(composite.rgbRed, composite.rgbGreen, composite.rgbBlue);
 
     // Recover the backdrop from the desktop's composited color and our premultiplied pixel.
-    const auto& pixel = pixels_[static_cast<std::size_t>(y) * size_.cx + x];
+    const auto& pixel = pixels_[index];
     if (pixel.rgbReserved > 229) return {};
     const auto recover = [&](int channel, int rendered) {
         return std::clamp((channel - rendered) * 255 / (255 - pixel.rgbReserved), 0, 255);
     };
-    return RGB(recover(GetRValue(composite), pixel.rgbRed), recover(GetGValue(composite), pixel.rgbGreen),
-        recover(GetBValue(composite), pixel.rgbBlue));
+    return RGB(recover(composite.rgbRed, pixel.rgbRed), recover(composite.rgbGreen, pixel.rgbGreen),
+        recover(composite.rgbBlue, pixel.rgbBlue));
 }
 void LayeredSurface::Present(HWND window) {
     RECT bounds{};

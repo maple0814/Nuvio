@@ -1847,6 +1847,15 @@ void QuickSearch::PaintResults(const DRAWITEMSTRUCT& item) {
     }
 }
 
+void QuickSearch::RecordSearchInputPaintLatency() {
+    if (searchInputStarted_ == std::chrono::steady_clock::time_point{}) return;
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - searchInputStarted_).count();
+    SetPropW(window_, L"WinDock.SearchInputPaintUs",
+        reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(elapsed + 1)));
+    searchInputStarted_ = {};
+}
+
 void QuickSearch::PaintClipboardRow(glass::Canvas& canvas, std::size_t index, float width, bool selected) {
     const auto& result = results_[index];
     const auto& record = *result.clipboard;
@@ -2027,6 +2036,8 @@ LRESULT CALLBACK QuickSearch::ListProc(HWND window, UINT message, WPARAM wparam,
         } else if (message == WM_MOUSELEAVE || message == WM_VSCROLL || message == WM_MOUSEWHEEL ||
             message == LB_SETTOPINDEX || message == LB_SETCURSEL) self->ClearGridTip();
     }
+    // DefSubclassProc finishes drawing all visible rows before returning from WM_PAINT.
+    if (message == WM_PAINT && !self->results_.empty()) self->RecordSearchInputPaintLatency();
     if (message == WM_PAINT || message == WM_VSCROLL || message == WM_MOUSEWHEEL ||
         message == LB_SETTOPINDEX || message == LB_SETCURSEL) InvalidateRect(self->scrollbar_, nullptr, FALSE);
     return result;
@@ -2150,7 +2161,9 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
                     panelRadius - rimInset, glass::Color(SearchBorder(dark_)));
             }
         }
-        EndPaint(window, &paint); return 0;
+        EndPaint(window, &paint);
+        if (!clipboardOnly_ && results_.empty()) RecordSearchInputPaintLatency();
+        return 0;
     }
     case WM_CTLCOLOREDIT: {
         const auto colors = settingsTheme::ClipboardColors(dark_);
@@ -2214,7 +2227,11 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
             UpdateClipboardSelection();
             if (clipboardPreviewVisible_) Layout();
         }
-        if (LOWORD(wparam) == searchEdit && HIWORD(wparam) == EN_CHANGE) UpdateResults();
+        if (LOWORD(wparam) == searchEdit && HIWORD(wparam) == EN_CHANGE) {
+            searchInputStarted_ = clipboardOnly_ ? std::chrono::steady_clock::time_point{} : std::chrono::steady_clock::now();
+            if (!clipboardOnly_) RemovePropW(window_, L"WinDock.SearchInputPaintUs");
+            UpdateResults();
+        }
         if (LOWORD(wparam) >= firstCategory && LOWORD(wparam) < firstCategory + static_cast<int>(categories_.size()) && HIWORD(wparam) == BN_CLICKED)
             SelectCategory(static_cast<Category>(LOWORD(wparam) - firstCategory));
         if (clipboardOnly_) {
@@ -2336,9 +2353,11 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
         previewId_.clear(); previewImage_.reset(); previewHeight_ = 0;
         clipboardPage_ = clipboardCount_ = 0;
         clipboardPending_ = clipboardInvalidDates_ = clipboardPreviewVisible_ = false;
+        searchInputStarted_ = {};
         tipCell_.reset(); hoverCell_.reset(); restoreAction_.reset();
         tooltip_ = edgeWindow_ = nullptr; categories_.fill(nullptr);
         RemovePropW(window, L"WinDock.SearchMatchUs"); RemovePropW(window, L"WinDock.SearchCatalogCount");
+        RemovePropW(window, L"WinDock.SearchInputPaintUs");
         RemovePropW(window, L"Nuvio.ClipboardResults");
         glass_.reset();
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);

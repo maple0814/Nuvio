@@ -100,6 +100,15 @@ public static class QuickSearchProbe {
         return result;
     }
     public static string Text(IntPtr window) { var value = new StringBuilder(4096); GetWindowText(window, value, value.Capacity); return value.ToString(); }
+    public static double MeasureInputToPaint(IntPtr window, IntPtr edit, string query) {
+        // Keep PowerShell scheduling and the clipboard readiness check outside the timed interval.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        if (SendText(edit, 0x000c, IntPtr.Zero, query) == IntPtr.Zero ||
+            !RedrawWindow(window, IntPtr.Zero, IntPtr.Zero, 0x181)) {
+            throw new InvalidOperationException("Could not update and repaint the search window.");
+        }
+        return clock.Elapsed.TotalMilliseconds;
+    }
     public static string EditText(IntPtr window) {
         // GetWindowText cannot retrieve the content of another process's edit control.
         int length = SendMessage(window, 0x000e, IntPtr.Zero, IntPtr.Zero).ToInt32();
@@ -211,12 +220,21 @@ $process = $null
 $main = [IntPtr]::Zero
 $fixtureProcess = [uint32]0
 $config = Join-Path $profile 'prototype.ini'
+# Match the IPC windows used by EverythingProvider, including the 1.5 alpha instance.
+$backendAvailable = [QuickSearchProbe]::FindWindow('EVERYTHING_TASKBAR_NOTIFICATION', $null) -ne [IntPtr]::Zero -or
+    [QuickSearchProbe]::FindWindow('EVERYTHING_TASKBAR_NOTIFICATION_(1.5a)', $null) -ne [IntPtr]::Zero
+if ($IndexedFixture -and !$backendAvailable) { throw 'Start Everything with the prepared index before using -IndexedFixture.' }
+
 function Assert($condition, [string]$description) {
     if (!$condition) { throw $description }
     $checks.Add($description)
 }
 function Send($window, [uint32]$message, [long]$wparam = 0, [long]$lparam = 0) {
     [QuickSearchProbe]::SendMessage($window, $message, [IntPtr]$wparam, [IntPtr]$lparam)
+}
+function Assert-SearchState([scriptblock]$Condition, [string]$Description) {
+    Wait-DockTestState $Condition $Description
+    $checks.Add($Description)
 }
 function Click($window, [int]$id) { [void](Send ([QuickSearchProbe]::GetDlgItem($window,$id)) 0xf5) }
 function Invoke-ClipboardMenu($list, [int]$row, [int]$command, [int]$items = 5) {
@@ -769,10 +787,10 @@ try {
     $first = [QuickSearchProbe]::ItemRect($list,0)
     $second = [QuickSearchProbe]::ItemRect($list,1)
     Assert ($first.Left -eq $second.Left -and $second.Top -eq $first.Bottom) 'Missing layout preference defaults to vertical rows'
-    [QuickSearchProbe]::Keys(0x28); Start-Sleep -Milliseconds 30
-    Assert ((Send $list 0x0188).ToInt64() -eq 1) 'Down arrow selects the next result from the input field'
-    [QuickSearchProbe]::Keys(0x26); Start-Sleep -Milliseconds 30
-    Assert ((Send $list 0x0188).ToInt64() -eq 0) 'Up arrow restores the previous selection'
+    [QuickSearchProbe]::Keys(0x28)
+    Assert-SearchState { (Send $list 0x0188).ToInt64() -eq 1 } 'Down arrow selects the next result from the input field'
+    [QuickSearchProbe]::Keys(0x26)
+    Assert-SearchState { (Send $list 0x0188).ToInt64() -eq 0 } 'Up arrow restores the previous selection'
     Set-Query $search $appQuery
     $list = [QuickSearchProbe]::GetDlgItem($search,102)
     Assert ((Send $list 0x018b).ToInt64() -eq 1) 'Portable app directory returns the fixture exactly once'
@@ -818,16 +836,22 @@ try {
     Assert ((Send $list 0x018b).ToInt64() -eq 0) 'Directory notification removes deleted application shortcuts'
 
     $latencies = [Collections.Generic.List[double]]::new()
+    $redrawTimes = [Collections.Generic.List[double]]::new()
+    $edit = [QuickSearchProbe]::GetDlgItem($search,101)
     foreach ($iteration in 1..100) {
         $query = @('code','记事','WinDock Search Fixture','no-result-73c1','windows')[$iteration % 5]
-        $clock.Restart()
-        Set-Query $search $query
-        [void][QuickSearchProbe]::RedrawWindow($search,[IntPtr]::Zero,[IntPtr]::Zero,0x181)
-        $latencies.Add($clock.Elapsed.TotalMilliseconds)
+        $redrawTimes.Add([QuickSearchProbe]::MeasureInputToPaint($search,$edit,$query))
+        $response = [QuickSearchProbe]::GetProp($search,'WinDock.SearchInputPaintUs')
+        if ($response -eq [IntPtr]::Zero) { throw 'Search input did not reach a result paint.' }
+        $latencies.Add(($response.ToInt64() - 1) / 1000.0)
     }
     $orderedTimes = @($latencies | Sort-Object)
+    $orderedRedrawTimes = @($redrawTimes | Sort-Object)
     $latencyP95 = $orderedTimes[94]
-    Assert ($latencyP95 -lt 50) 'Input-to-forced-paint P95 is below 50 ms on the local catalog'
+    Write-Host ('Forced redraw P95: {0:N2} ms.' -f $orderedRedrawTimes[94])
+    Write-Host ('Search input-to-paint P95: {0:N2} ms.' -f $latencyP95)
+    Assert ($latencyP95 -lt 50) 'Input-to-results-paint P95 is below 50 ms on the local catalog'
+    Assert ($orderedRedrawTimes[94] -lt 50) 'Input-to-forced-paint P95 is below 50 ms on the local catalog'
     Set-Query $search $appQuery
     Assert ([QuickSearchProbe]::GetForegroundWindow() -eq $search -and (Send $list 0x0188).ToInt64() -eq 0) 'The fixture is selected in the foreground before pressing Enter'
     [QuickSearchProbe]::Keys(13)
@@ -901,10 +925,10 @@ try {
     [void][QuickSearchProbe]::GetClientRect($list,[ref]$client)
     Assert ($second.Bottom -le $client.Bottom -and $client.Bottom -le ($first.Bottom * 3)) 'The grid shows two or three full rows'
     Assert (![QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($search,103))) 'Search results omit the keyboard hint'
-    [QuickSearchProbe]::Keys(0x28); Start-Sleep -Milliseconds 30
-    Assert ((Send $list 0x0188).ToInt64() -eq 1) 'Down selects an app in the next grid row'
-    [QuickSearchProbe]::Keys(0x26); Start-Sleep -Milliseconds 30
-    Assert ((Send $list 0x0188).ToInt64() -eq 0) 'Up returns to the first grid row'
+    [QuickSearchProbe]::Keys(0x28)
+    Assert-SearchState { (Send $list 0x0188).ToInt64() -eq 1 } 'Down selects an app in the next grid row'
+    [QuickSearchProbe]::Keys(0x26)
+    Assert-SearchState { (Send $list 0x0188).ToInt64() -eq 0 } 'Up returns to the first grid row'
     Start-Sleep -Milliseconds 200
     Capture-SearchTheme $search 'search-horizontal-zh.png' $false
     Assert ([QuickSearchProbe]::GetForegroundWindow() -eq $search) 'Search must remain foreground before paging'
@@ -916,8 +940,7 @@ try {
         $rect.Top -ge 0 -and $rect.Bottom -le $client.Bottom) 'Page Down scrolls the selected grid row into view'
     [void](Send $list 0x0197 0)
     [void][QuickSearchProbe]::PostMessage($list,0x020a,[IntPtr](-7864320),[IntPtr]::Zero)
-    Start-Sleep -Milliseconds 35
-    Assert ((Send $list 0x018e).ToInt64() -gt 0) 'The mouse wheel scrolls the grid vertically'
+    Assert-SearchState { (Send $list 0x018e).ToInt64() -gt 0 } 'The mouse wheel scrolls the grid vertically'
     Set-Query $search 'README.md'
     Start-Sleep -Milliseconds 300
     Assert ((Send $list 0x018b).ToInt64() -eq 0 -and [QuickSearchProbe]::Text([QuickSearchProbe]::GetDlgItem($search,103)) -eq '没有匹配的应用。') 'The horizontal grid ignores indexed files and file search status'
@@ -968,6 +991,13 @@ try {
     Start-Sleep -Milliseconds 250
     Capture-SearchTheme $search 'search-horizontal-dark-zh.png' $true
     Click $search 105
+    # Wait for the asynchronous file results to settle before measuring or moving the thumb.
+    $footer = [QuickSearchProbe]::GetDlgItem($search,103)
+    Wait-DockTestState {
+        $status = [QuickSearchProbe]::Text($footer)
+        if ($backendAvailable) { return !$status }
+        return $status -match '不可用'
+    } 'Mixed search did not finish before scrollbar interaction.' 10000
     $scrollbar = [QuickSearchProbe]::GetDlgItem($search,117)
     Assert ([QuickSearchProbe]::IsWindowVisible($scrollbar)) 'Overflowing mixed results show the themed scrollbar'
     Capture-SearchTheme $search 'search-scrollbar-dark-zh.png' $true
@@ -997,8 +1027,7 @@ try {
     Assert ((Send $list 0x018e).ToInt32() -eq $lastTop) 'Dragging the scrollbar thumb reaches the last full page'
     [void](Send $list 0x0197 0)
     [void][QuickSearchProbe]::PostMessage($scrollbar,0x020a,[IntPtr](-7864320),[IntPtr]::Zero)
-    Wait-DockTestState { (Send $list 0x018e).ToInt32() -gt 0 } 'Wheel input over the scrollbar did not scroll the list.'
-    Assert $true 'The mouse wheel scrolls the list over the scrollbar'
+    Assert-SearchState { (Send $list 0x018e).ToInt32() -gt 0 } 'The mouse wheel scrolls the list over the scrollbar'
     Set-Query $search $appQuery
     Assert (![QuickSearchProbe]::IsWindowVisible($scrollbar)) 'A short result list hides the themed scrollbar'
     [void](Send $search 0x0010)
@@ -1033,6 +1062,9 @@ try {
         Assert ($mixedFile -match '^WinDock Search Fixture\..+$') 'The matching file is visible beside the app'
         Assert ((Send $list 0x0188).ToInt32() -in @(0,1)) 'A result remains selected as both sources finish'
         [QuickSearchProbe]::Capture($search,(Join-Path $outputFolder 'search-mixed-zh.png'))
+    } elseif ($backendAvailable) {
+        Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 -and ![QuickSearchProbe]::Text($footer) } `
+            'Connected file search did not retain the matching app after completing an empty file query.'
     } else {
         Wait-DockTestState { (Send $list 0x018b).ToInt32() -eq 1 -and
             [QuickSearchProbe]::Text($footer) -match '不可用' } 'Clearing the app filter did not retain the app and show the unavailable file status.'
@@ -1070,6 +1102,10 @@ try {
         $clock.Restart()
         while ((Send $list 0x018b).ToInt64() -eq 0 -and $clock.ElapsedMilliseconds -lt 2000) { Start-Sleep -Milliseconds 2 }
         Assert ((Send $list 0x018b).ToInt64() -eq 1 -and (Send $list 0x0188).ToInt64() -eq 0) 'A file-only match is selected'
+    } elseif ($backendAvailable) {
+        Wait-DockTestState { (Send $list 0x018b).ToInt64() -eq 0 -and
+            [QuickSearchProbe]::Text($footer) -match '没有匹配的文件' } 'Connected file search did not complete an empty fixture query.' 10000
+        Assert $true 'The file category shows no app results when the connected index has no fixture match'
     } else {
         $clock.Restart()
         while ([QuickSearchProbe]::Text($footer) -notmatch '不可用' -and $clock.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 }
@@ -1103,12 +1139,13 @@ try {
     }
     $result = [ordered]@{
         passed = $true; checks = $checks; catalog = $catalogStatus
-        input_to_forced_paint_ms = @{ p50 = $orderedTimes[49]; p95 = $latencyP95; max = $orderedTimes[-1] }
+        input_to_forced_paint_ms = @{ p50 = $orderedRedrawTimes[49]; p95 = $orderedRedrawTimes[94]; max = $orderedRedrawTimes[-1] }
+        input_to_results_paint_ms = @{ p50 = $orderedTimes[49]; p95 = $latencyP95; max = $orderedTimes[-1] }
         initial_window_open_ms = $firstOpenMs
         warm_window_open_ms = @($warmOpens | Sort-Object)
         gdi_before_after = @($gdiBefore,$gdiAfter); user_before_after = @($userBefore,$userAfter)
         working_set_bytes = $process.WorkingSet64; private_commit_bytes = $process.PrivateMemorySize64
-        file_search = if ($IndexedFixture) { 'Everything IPC with isolated fixture index' } else { 'Unavailable backend verified' }
+        file_search = if ($IndexedFixture) { 'Everything IPC with isolated fixture index' } elseif ($backendAvailable) { 'Everything online without indexed fixture' } else { 'Unavailable backend verified' }
         file_input_to_list_ms = $fileLatency
         clipboard_capture = [bool]$ClipboardFixture
         resource_samples = $resourceSamples

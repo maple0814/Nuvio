@@ -30,7 +30,8 @@ public:
     LayeredSurface& operator=(const LayeredSurface&) = delete;
     HDC Dc() const { return dc_; }
     SIZE Size() const { return size_; }
-    std::optional<COLORREF> BackdropColor(HDC screen, POINT origin, LONG x, LONG y) const;
+    bool CaptureDesktop(POINT origin);
+    std::optional<COLORREF> BackdropColor(const LayeredSurface& desktop, POINT origin, LONG x, LONG y) const;
     void Present(HWND window);
 private:
     SIZE size_;

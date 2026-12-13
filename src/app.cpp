@@ -1125,9 +1125,10 @@ void App::PaintStatusBar(StatusBar& bar, HDC dc, const RECT& client) {
     const auto now = GetTickCount64();
     if (alpha < 0.9f && (!bar.backdropSampleAt || now - bar.backdropSampleAt >= 500)) {
         bar.backdropSampleAt = now;
-        const HDC screen = GetDC(nullptr);
-        if (screen) {
-            const POINT origin{bar.bounds.left, bar.bounds.top};
+        // Read the bar's strip once. Each screen GetPixel would stall the shared UI thread.
+        const POINT origin{bar.bounds.left, bar.bounds.top};
+        glass::LayeredSurface desktop(bar.surface->Size());
+        if (desktop.CaptureDesktop(origin)) {
             const auto sampleRegion = [&](const RECT& region) {
                 std::vector<COLORREF> colors;
                 if (IsRectEmpty(&region)) return colors;
@@ -1136,7 +1137,7 @@ void App::PaintStatusBar(StatusBar& bar, HDC dc, const RECT& client) {
                 for (int column = 0; column < 5; ++column) {
                     const LONG x = region.left + (region.right - region.left) * (2 * column + 1) / 10;
                     for (const LONG y : rows) {
-                        const auto color = bar.surface->BackdropColor(screen, origin, x, y);
+                        const auto color = bar.surface->BackdropColor(desktop, origin, x, y);
                         if (color) colors.push_back(*color);
                     }
                 }
@@ -1145,7 +1146,6 @@ void App::PaintStatusBar(StatusBar& bar, HDC dc, const RECT& client) {
             const auto& leftRegion = IsRectEmpty(&bar.applicationBounds) ? bar.powerBounds : bar.applicationBounds;
             bar.leftBackdrops = sampleRegion(leftRegion);
             bar.rightBackdrops = sampleRegion(bar.clockBounds);
-            ReleaseDC(nullptr, screen);
         }
     }
     const auto tint = ShelfGradient(appearance)[1].color;
