@@ -103,7 +103,7 @@ Nuvio 使用 C++20 和 Win32。Direct2D 绘制 Dock 与设置界面，DirectWrit
 
 历史构建、资源采样和交互验证见 [0.1 验证记录](docs/VERIFICATION.md)、[0.2 验证记录](docs/VERIFICATION-0.2.md)、[菜单整合验证](docs/VERIFICATION-MENUS.md)和[优化记录](docs/REFINEMENT.md)。
 
-先关闭 Nuvio 和 Everything，在独占桌面会话中运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-ui.ps1 -Preset release`。它会串行运行设置、边框、托盘、固定项、双屏及无 Everything 搜索用例。`-Preset debug` 可验证 Debug，`-Suite` 可指定用例；已启动包含 `WinDock Search Fixture` 文件和 `README.md` 的隔离 Everything 索引时，可用 `-Suite quick-search -IndexedFixture` 检查连接态。报告目录保留各套结果、日志和独立配置，不修改用户的设置、固定项或搜索缓存。
+先关闭 Nuvio 和 Everything，在独占桌面会话中运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-ui.ps1 -Preset release`。它会串行运行设置、边框、托盘、固定项、双屏、无 Everything 搜索以及顶部状态栏外观和托盘联动用例。`-Preset debug` 可验证 Debug，`-Suite` 可指定用例。已启动包含 `WinDock Search Fixture` 文件和 `README.md` 的隔离 Everything 索引时，可用 `-Suite quick-search -IndexedFixture` 检查连接态。报告目录保留各套结果、日志和独立配置，不修改用户的设置、固定项或搜索缓存。
 
 运行 `powershell -STA -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-quick-search.ps1 -ClipboardOnly` 验证独立快捷键和 SVG 入口。在专用测试会话中加上 `-ClipboardFixture`，可验证后台捕获、图片回填和右键操作。使用 `-ClipboardFixture` 会覆盖系统剪贴板。
 

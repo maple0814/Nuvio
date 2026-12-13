@@ -54,6 +54,15 @@ public static class StatusAppearanceProbe {
         }
         return -1;
     }
+    public static int CountInk(Bitmap image, int left, int right, Color background, int direction) {
+        int count = 0;
+        for (int x = left; x < right; ++x) for (int y = 4; y < image.Height - 4; ++y) {
+            var color = image.GetPixel(x, y);
+            int delta = color.R + color.G + color.B - background.R - background.G - background.B;
+            if (delta * direction > 48) ++count;
+        }
+        return count;
+    }
 }
 '@
 function Assert($ok, [string]$message) { if (!$ok) { throw $message }; $script:checks++ }
@@ -122,6 +131,12 @@ function Own-Hit {
     $x = $bounds.Right - [int](28 * $scale); $y = [int](($bounds.Top + $bounds.Bottom) / 2)
     (Send $status 0x84 0 (($x -band 0xffff) -bor (($y -band 0xffff) -shl 16))).ToInt32()
 }
+function Assert-TransparentClock($image, [Drawing.Color]$background, [int]$direction, [int]$rightInset) {
+    $left = $image.Width - [int](($rightInset + 86) * $scale)
+    $right = $image.Width - [int]($rightInset * $scale)
+    Assert ([StatusAppearanceProbe]::CountInk($image, $left, $right, $background, $direction) -gt 30) 'The clock did not choose ink that contrasts with the backdrop.'
+    Assert ([StatusAppearanceProbe]::CountInk($image, $left, $right, $background, -$direction) -eq 0) 'The clock still has a contrasting outline.'
+}
 $process = $null; $backdrop = $null; $checks = 0
 $previousDpi = [StatusAppearanceProbe]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $screen = [Windows.Forms.Screen]::AllScreens[$DisplayIndex]
@@ -131,8 +146,11 @@ $point.X = $screen.Bounds.Left + 1; $point.Y = $screen.Bounds.Top + 1
 $targetMonitor = [StatusAppearanceProbe]::MonitorFromPoint($point, 0)
 Assert ($targetMonitor -ne [IntPtr]::Zero) 'The requested display could not be resolved.'
 try {
-    [IO.File]::WriteAllText($config, "[Dock]`r`nLanguage=1`r`nFollowMouseMonitor=0`r`nHideWindowsTaskbar=0`r`nStatusBarTrayIcons=0`r`nStatusBarMaterial=2`r`nStatusBarOpacity=0`r`nStatusBarBackgroundColor=3944747`r`n", [Text.Encoding]::Unicode)
+    [IO.File]::WriteAllText($config, "[Dock]`r`nLanguage=1`r`nFollowMouseMonitor=0`r`nHideWindowsTaskbar=0`r`nStatusBarTrayIcons=0`r`nStatusBarMaterial=2`r`nStatusBarOpacity=0`r`nStatusBarBackgroundColor=10776126`r`n", [Text.Encoding]::Unicode)
     Start-Dock
+    Assert ((Send (Control 393) 0x146).ToInt32() -eq 5) 'The status bar should expose only the five built-in color themes.'
+    Assert ((Send (Control 393) 0x147).ToInt32() -eq 3) 'A saved custom color should map to its nearest built-in theme.'
+    Assert ((Control 394) -eq [IntPtr]::Zero) 'The status bar should not expose a custom color picker.'
     Assert ((Send (Control 403) 0xf0).ToInt32() -eq 1) 'Existing profiles should show the Nuvio icon by default.'
     Assert ((Own-Hit) -eq 1) 'The visible Nuvio icon has no hit target.'
     Assert ((Send (Control 396) 0x401).ToInt32() -eq 0) 'The opacity slider cannot reach zero.'
@@ -143,6 +161,7 @@ try {
     $firstBackground = [Drawing.Color]::FromArgb(48, 70, 98)
     $secondBackground = [Drawing.Color]::FromArgb(190, 204, 216)
     $backdrop.BackColor = $firstBackground; $backdrop.Show(); [Windows.Forms.Application]::DoEvents()
+    Start-Sleep -Milliseconds 1100
     $image = Capture-Bar 'transparent-icon-shown.png'
     try {
         $corner = [StatusAppearanceProbe+Point]::new()
@@ -155,6 +174,9 @@ try {
         $clockRightBefore = [StatusAppearanceProbe]::RightmostInk($image, $image.Width - [int](146 * $scale),
             $image.Width - [int](60 * $scale), 1, $image.Height - 1, $firstBackground)
         Assert ($clockRightBefore -ge 0) 'The transparent clock is missing.'
+        Assert-TransparentClock $image $firstBackground 1 60
+        Assert ([StatusAppearanceProbe]::RightmostInk($image, $image.Width - [int](39 * $scale),
+            $image.Width - [int](17 * $scale), 1, $image.Height - 1, $firstBackground) -ge 0) 'The Nuvio icon is missing.'
     } finally { $image.Dispose() }
     Click 403
     Assert ((Own-Hit) -eq -1) 'The hidden Nuvio icon still has a hit target.'
@@ -166,8 +188,13 @@ try {
         Assert ([Math]::Abs($clockRightAfter - $clockRightBefore - 44 * $scale) -le 3 * $scale) 'The clock did not move right after hiding the icon.'
     } finally { $image.Dispose() }
     $backdrop.BackColor = $secondBackground
-    $image = Capture-Bar
-    try { Assert-Color ($image.GetPixel(40, 5)) $secondBackground 'Transparent glass does not reveal changes behind the bar.' }
+    $backdrop.Refresh()
+    Start-Sleep -Milliseconds 1100
+    $image = Capture-Bar 'transparent-light-backdrop.png'
+    try {
+        Assert-Color ($image.GetPixel(40, 5)) $secondBackground 'Transparent glass does not reveal changes behind the bar.'
+        Assert-TransparentClock $image $secondBackground -1 16
+    }
     finally { $image.Dispose() }
     Click 389; Set-Color 2
     $image = Capture-Bar 'solid-midnight.png'

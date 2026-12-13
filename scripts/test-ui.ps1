@@ -1,7 +1,7 @@
 param(
     [ValidateSet('release','debug')][string]$Preset = 'release',
-    [ValidateSet('settings','border-opacity','tray','interactions','monitor-follow','quick-search')]
-    [string[]]$Suite = @('settings','border-opacity','tray','interactions','monitor-follow','quick-search'),
+    [ValidateSet('settings','border-opacity','tray','interactions','monitor-follow','quick-search','status-appearance','status-tray')]
+    [string[]]$Suite = @('settings','border-opacity','tray','interactions','monitor-follow','quick-search','status-appearance','status-tray'),
     [switch]$IndexedFixture,
     [string]$Output = ''
 )
@@ -25,7 +25,7 @@ $summary = foreach ($name in $Suite) {
     [void][IO.Directory]::CreateDirectory($directory)
     $report = Join-Path $directory 'results.json'
     $log = Join-Path $directory 'run.log'
-    $arguments = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot "test-$name.ps1"),'-Preset',$Preset,'-Report',$report)
+    $arguments = @('-STA','-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot "test-$name.ps1"),'-Preset',$Preset,'-Report',$report)
     if ($name -eq 'quick-search' -and $IndexedFixture) { $arguments += '-IndexedFixture' }
     Write-Host "Running $name ($Preset) ..."
     $ErrorActionPreference = 'Continue'

@@ -217,7 +217,178 @@ std::shared_ptr<const IconImage> ReadImage(HKEY key, IWICImagingFactory* factory
     return image;
 }
 
-std::vector<SystemTrayIcon> ReadIcons(IWICImagingFactory* factory) {
+struct TrayButton {
+    ComPtr<IUIAutomationElement> element;
+    RECT bounds{};
+    std::wstring name, key;
+};
+
+HWND LegacyToolbar(HWND taskbar) {
+    const HWND area = FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr);
+    if (!area) return nullptr;
+    const HWND pager = FindWindowExW(area, nullptr, L"SysPager", nullptr);
+    const HWND toolbar = pager ? FindWindowExW(pager, nullptr, L"ToolbarWindow32", nullptr) : nullptr;
+    return toolbar ? toolbar : FindWindowExW(area, nullptr, L"ToolbarWindow32", nullptr);
+}
+
+std::vector<TrayButton> TrayButtons(IUIAutomation* automation, HWND taskbar, HWND toolbar) {
+    if (!automation || !taskbar || !IsWindowVisible(taskbar)) return {};
+    ComPtr<IUIAutomationCondition> condition;
+    VARIANT value{};
+    if (toolbar) {
+        value.vt = VT_I4;
+        value.lVal = UIA_ButtonControlTypeId;
+    } else {
+        value.vt = VT_BSTR;
+        value.bstrVal = SysAllocString(L"NotifyItemIcon");
+    }
+    const HRESULT created = automation->CreatePropertyCondition(toolbar ? UIA_ControlTypePropertyId : UIA_AutomationIdPropertyId,
+        value, &condition);
+    VariantClear(&value);
+    if (FAILED(created)) return {};
+    ComPtr<IUIAutomationElement> root;
+    ComPtr<IUIAutomationElementArray> elements;
+    ComPtr<IUIAutomationCacheRequest> cache;
+    if (FAILED(automation->ElementFromHandle(toolbar ? toolbar : taskbar, &root)) ||
+        FAILED(automation->CreateCacheRequest(&cache)) || FAILED(cache->AddProperty(UIA_BoundingRectanglePropertyId)) ||
+        FAILED(cache->AddProperty(UIA_NamePropertyId)) || FAILED(cache->AddProperty(UIA_AutomationIdPropertyId)) ||
+        FAILED(cache->AddProperty(UIA_IsOffscreenPropertyId)) ||
+        FAILED(root->FindAllBuildCache(TreeScope_Descendants, condition.Get(), cache.Get(), &elements))) return {};
+    int count = 0;
+    elements->get_Length(&count);
+    std::vector<TrayButton> result;
+    for (int index = 0; index < count; ++index) {
+        TrayButton button;
+        BOOL hidden = FALSE;
+        if (FAILED(elements->GetElement(index, &button.element)) ||
+            FAILED(button.element->get_CachedBoundingRectangle(&button.bounds)) || IsRectEmpty(&button.bounds) ||
+            (SUCCEEDED(button.element->get_CachedIsOffscreen(&hidden)) && hidden)) continue;
+        BSTR name = nullptr;
+        if (SUCCEEDED(button.element->get_CachedName(&name)) && name) button.name.assign(name, SysStringLen(name));
+        SysFreeString(name);
+        if (toolbar) {
+            if (button.name.empty() || button.name == L"Nuvio") continue;
+            BSTR id = nullptr;
+            if (SUCCEEDED(button.element->get_CachedAutomationId(&id)) && id) button.key = id;
+            SysFreeString(id);
+            if (button.key.empty()) button.key = button.name.substr(0, button.name.find_first_of(L"\r\n"));
+            std::uint64_t hash = 14695981039346656037ULL;
+            for (const auto c : button.key) hash = (hash ^ c) * 1099511628211ULL;
+            button.key = L"toolbar-" + std::to_wstring(hash);
+        }
+        result.push_back(std::move(button));
+    }
+    return result;
+}
+
+const TrayButton* FindButton(const std::vector<TrayButton>& buttons, const SystemTrayIcon& icon) {
+    RECT rect{};
+    auto id = icon.identifier;
+    if (!icon.toolbar && FAILED(Shell_NotifyIconGetRect(&id, &rect))) return nullptr;
+    const POINT center{(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2};
+    for (const auto& button : buttons) {
+        if (icon.toolbar ? button.key == icon.key : PtInRect(&button.bounds, center) != FALSE) return &button;
+    }
+    return nullptr;
+}
+
+// UI Automation supplies current text and geometry, but no image. Only sample the small
+// icon inside an exposed Explorer button. Keep the last image when the taskbar is covered.
+std::shared_ptr<const IconImage> ButtonImage(HWND taskbar, const RECT& bounds) {
+    const int edge = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(taskbar));
+    if (edge < 8 || edge > 128 || edge > bounds.right - bounds.left || edge > bounds.bottom - bounds.top) return {};
+    const LONG left = (bounds.left + bounds.right - edge) / 2, top = (bounds.top + bounds.bottom - edge) / 2;
+    for (const LONG x : {left, left + edge / 2, left + edge - 1}) {
+        for (const LONG y : {top, top + edge / 2, top + edge - 1}) {
+            if (GetAncestor(WindowFromPoint({x, y}), GA_ROOT) != taskbar) return {};
+        }
+    }
+    auto image = std::make_shared<IconImage>();
+    image->width = image->height = static_cast<UINT>(edge);
+    image->pixels.resize(static_cast<std::size_t>(edge) * edge * 4);
+    const HDC screen = GetDC(nullptr);
+    if (!screen) return {};
+    const HDC dc = CreateCompatibleDC(screen);
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(BITMAPINFOHEADER), edge, -edge, 1, 32, BI_RGB};
+    void* pixels = nullptr;
+    const auto bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    const auto original = dc && bitmap ? SelectObject(dc, bitmap) : nullptr;
+    const bool copied = original && BitBlt(dc, 0, 0, edge, edge, screen, left, top, SRCCOPY);
+    if (copied) {
+        GdiFlush();
+        std::memcpy(image->pixels.data(), pixels, image->pixels.size());
+    }
+    if (original) SelectObject(dc, original);
+    if (bitmap) DeleteObject(bitmap);
+    if (dc) DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    if (!copied) return {};
+    // Knock out the taskbar background using the corner shared by the most pixels.
+    auto& data = image->pixels;
+    const auto similar = [&](std::size_t a, std::size_t b) {
+        return std::abs(data[a] - data[b]) <= 8 && std::abs(data[a + 1] - data[b + 1]) <= 8 &&
+            std::abs(data[a + 2] - data[b + 2]) <= 8;
+    };
+    const auto stride = static_cast<std::size_t>(edge) * 4;
+    const std::size_t corners[]{0, stride - 4, data.size() - stride, data.size() - 4};
+    std::size_t background = 0;
+    int matches = 0;
+    for (const auto corner : corners) {
+        int count = 0;
+        for (const auto other : corners) count += similar(corner, other);
+        if (count > matches) { background = corner; matches = count; }
+    }
+    bool nonempty = false;
+    for (std::size_t i = 0; i < data.size(); i += 4) {
+        data[i + 3] = matches >= 3 && similar(i, background) ? 0 : 255;
+        nonempty |= data[i + 3] != 0;
+    }
+    if (!nonempty) return {};
+    for (std::size_t i = 0; i < data.size(); i += 4) if (!data[i + 3]) data[i] = data[i + 1] = data[i + 2] = 0;
+    return image;
+}
+
+void UpdateButton(HWND taskbar, const TrayButton& button, SystemTrayIcon& icon, const SystemTrayIcon* previous) {
+    if (!button.name.empty()) {
+        // Explorer can prepend the original accessible name to the new notification text.
+        icon.initialName = previous && previous->active && !previous->initialName.empty() ? previous->initialName : icon.name;
+        if (icon.initialName.empty() || !button.name.starts_with(icon.initialName)) icon.initialName = button.name;
+        icon.tooltip = button.name;
+        const auto offset = icon.initialName.size();
+        if (offset < icon.tooltip.size() && iswspace(icon.tooltip[offset])) {
+            const auto start = icon.tooltip.find_first_not_of(L" \t\r\n", offset);
+            if (start != std::wstring::npos) icon.tooltip.erase(0, start);
+        }
+        icon.name = icon.tooltip.substr(0, icon.tooltip.find_first_of(L"\r\n"));
+    }
+    auto image = ButtonImage(taskbar, button.bounds);
+    if (previous && previous->active && previous->image && (!image ||
+        (image->width == previous->image->width && image->height == previous->image->height &&
+            std::equal(image->pixels.begin(), image->pixels.end(), previous->image->pixels.begin(),
+                [](BYTE a, BYTE b) { return std::abs(a - b) <= 4; })))) icon.image = previous->image;
+    else if (image) icon.image = std::move(image);
+}
+
+std::vector<SystemTrayIcon> ReadIcons(IWICImagingFactory* factory, IUIAutomation* automation,
+    const std::vector<SystemTrayIcon>& previousIcons) {
+    const HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    const HWND toolbar = taskbar ? LegacyToolbar(taskbar) : nullptr;
+    const auto buttons = TrayButtons(automation, taskbar, toolbar);
+    std::map<std::wstring, const SystemTrayIcon*> previousByKey;
+    for (const auto& icon : previousIcons) previousByKey.emplace(icon.key, &icon);
+    if (toolbar) {
+        if (buttons.empty() && !IsWindowVisible(toolbar)) return previousIcons;
+        std::vector<SystemTrayIcon> icons;
+        for (const auto& button : buttons) {
+            SystemTrayIcon icon;
+            icon.toolbar = icon.active = icon.visibleInTaskbar = true;
+            icon.key = button.key;
+            UpdateButton(taskbar, button, icon, previousByKey[icon.key]);
+            icons.push_back(std::move(icon));
+        }
+        return icons;
+    }
     RegistryKey root;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings", 0, KEY_READ, &root.value) != ERROR_SUCCESS) return {};
     std::vector<ProcessWindow> windows;
@@ -243,10 +414,12 @@ std::vector<SystemTrayIcon> ReadIcons(IWICImagingFactory* factory) {
         if (status != ERROR_SUCCESS) continue;
         RegistryKey key;
         if (RegOpenKeyExW(root.value, name, 0, KEY_READ, &key.value) != ERROR_SUCCESS) continue;
-        const auto path = ExecutablePath(RegistryString(key.value, L"ExecutablePath"));
-        if (path.empty()) continue;
         SystemTrayIcon icon;
         icon.key = name;
+        const bool hasRegistryTime = RegQueryInfoKeyW(key.value, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+            nullptr, &icon.registryWriteTime) == ERROR_SUCCESS;
+        const auto path = ExecutablePath(RegistryString(key.value, L"ExecutablePath"));
+        if (path.empty()) continue;
         icon.executablePath = path;
         icon.tooltip = RegistryString(key.value, L"InitialTooltip");
         if (icon.tooltip.empty()) icon.tooltip = std::filesystem::path(path).stem().wstring();
@@ -262,67 +435,53 @@ std::vector<SystemTrayIcon> ReadIcons(IWICImagingFactory* factory) {
         RegGetValueW(key.value, nullptr, L"UID", RRF_RT_REG_DWORD, nullptr, &icon.identifier.uID, &bytes);
         const auto guid = RegistryString(key.value, L"IconGuid");
         if (!guid.empty()) CLSIDFromString(guid.c_str(), &icon.identifier.guidItem);
+        const auto previous = previousByKey.find(icon.key);
+        const bool unchanged = hasRegistryTime && previous != previousByKey.end() &&
+            previous->second->registryWriteTime.dwLowDateTime == icon.registryWriteTime.dwLowDateTime &&
+            previous->second->registryWriteTime.dwHighDateTime == icon.registryWriteTime.dwHighDateTime;
+        icon.image = unchanged && previous->second->image ? previous->second->image : ReadImage(key.value, factory);
         for (const auto& window : windows) {
             if (_wcsicmp(processes[window.process].c_str(), path.c_str()) != 0) continue;
             icon.identifier.hWnd = window.window;
             RECT rectangle{};
-            if (SUCCEEDED(Shell_NotifyIconGetRect(&icon.identifier, &rectangle))) {
-                const auto duplicate = std::any_of(result.begin(), result.end(), [&](const auto& other) {
-                    if (icon.identifier.guidItem != GUID_NULL) return other.identifier.guidItem == icon.identifier.guidItem;
-                    return other.identifier.hWnd == icon.identifier.hWnd && other.identifier.uID == icon.identifier.uID;
-                });
-                if (duplicate) break;
-                // A GUID identifies the icon independently of any enumerated
-                // window, which may be a temporary menu belonging to the app.
-                if (icon.identifier.guidItem != GUID_NULL) icon.identifier.hWnd = nullptr;
-                icon.image = ReadImage(key.value, factory);
-                if (icon.image) result.push_back(std::move(icon));
-                break;
+            if (FAILED(Shell_NotifyIconGetRect(&icon.identifier, &rectangle))) continue;
+            icon.active = true;
+            // A GUID identifies the icon independently of any enumerated
+            // window, which may be a temporary menu belonging to the app.
+            if (icon.identifier.guidItem != GUID_NULL) icon.identifier.hWnd = nullptr;
+            break;
+        }
+        if (icon.active && icon.visibleInTaskbar) {
+            if (const auto* button = FindButton(buttons, icon)) {
+                UpdateButton(taskbar, *button, icon, previous == previousByKey.end() ? nullptr : previous->second);
+            } else if (previous != previousByKey.end() && previous->second->active) {
+                icon.tooltip = previous->second->tooltip;
+                icon.name = previous->second->name;
+                icon.initialName = previous->second->initialName;
             }
         }
+        result.push_back(std::move(icon));
     }
     return result;
 }
 
-ComPtr<IUIAutomationElement> FindTrayElement(IUIAutomation* automation, const RECT& bounds, const wchar_t* id) {
-    ComPtr<IUIAutomationCondition> condition;
-    VARIANT value{};
-    value.vt = VT_BSTR;
-    value.bstrVal = SysAllocString(id);
-    const HRESULT created = automation->CreatePropertyCondition(UIA_AutomationIdPropertyId, value, &condition);
-    VariantClear(&value);
-    if (FAILED(created)) return {};
-    const HWND host = FindWindowW(L"Shell_TrayWnd", nullptr);
-    if (!host || !IsWindowVisible(host)) return {};
-    ComPtr<IUIAutomationElement> root;
-    ComPtr<IUIAutomationElementArray> elements;
-    if (FAILED(automation->ElementFromHandle(host, &root)) ||
-        FAILED(root->FindAll(TreeScope_Descendants, condition.Get(), &elements))) return {};
-    int count = 0;
-    elements->get_Length(&count);
-    for (int index = 0; index < count; ++index) {
-        ComPtr<IUIAutomationElement> element;
-        RECT rectangle{};
-        if (SUCCEEDED(elements->GetElement(index, &element)) && SUCCEEDED(element->get_CurrentBoundingRectangle(&rectangle)) &&
-            PtInRect(&rectangle, POINT{(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2})) return element;
-    }
-    return {};
-}
-
 void InvokeIcon(IUIAutomation* automation, const SystemTrayIcon& icon, bool contextMenu, RECT sourceBounds,
     std::unique_ptr<TrayMenuAnchor>& menuAnchor, std::stop_token stop) {
-    auto identifier = icon.identifier;
-    RECT bounds{};
-    if (FAILED(Shell_NotifyIconGetRect(&identifier, &bounds))) return;
-    auto element = FindTrayElement(automation, bounds, L"NotifyItemIcon");
-    // Explorer removes notification elements from its accessibility tree when
-    // the taskbar auto-hides. Activate the host to restore its live elements.
     const HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
-    if (!element && taskbar && SetForegroundWindow(taskbar)) {
+    if (!taskbar) return;
+    const HWND toolbar = icon.toolbar ? LegacyToolbar(taskbar) : nullptr;
+    if (icon.toolbar && !toolbar) return;
+    const auto locate = [&]() -> ComPtr<IUIAutomationElement> {
+        const auto buttons = TrayButtons(automation, taskbar, toolbar);
+        const auto* button = FindButton(buttons, icon);
+        return button ? button->element : nullptr;
+    };
+    auto element = locate();
+    // Explorer removes notification elements from its accessibility tree when auto-hidden.
+    if (!element && SetForegroundWindow(taskbar)) {
         for (int attempt = 0; attempt < 20 && !stop.stop_requested(); ++attempt) {
             Sleep(50);
-            if (FAILED(Shell_NotifyIconGetRect(&identifier, &bounds))) return;
-            element = FindTrayElement(automation, bounds, L"NotifyItemIcon");
+            element = locate();
             if (element) break;
         }
     }
@@ -331,13 +490,23 @@ void InvokeIcon(IUIAutomation* automation, const SystemTrayIcon& icon, bool cont
         ComPtr<IUIAutomationElement3> context;
         if (SUCCEEDED(element.As(&context))) {
             menuAnchor.reset();
-            if (!IsRectEmpty(&sourceBounds)) menuAnchor = std::make_unique<TrayMenuAnchor>(icon.executablePath, sourceBounds);
-            context->ShowContextMenu();
+            if (!icon.executablePath.empty() && !IsRectEmpty(&sourceBounds))
+                menuAnchor = std::make_unique<TrayMenuAnchor>(icon.executablePath, sourceBounds);
+            if (FAILED(context->ShowContextMenu()) && toolbar) {
+                RECT rect{};
+                if (SUCCEEDED(element->get_CurrentBoundingRectangle(&rect))) PostMessageW(toolbar, WM_CONTEXTMENU,
+                    reinterpret_cast<WPARAM>(toolbar), MAKELPARAM((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2));
+            }
             if (menuAnchor && menuAnchor->NeedsRetry(stop)) context->ShowContextMenu();
         }
     } else {
         ComPtr<IUIAutomationInvokePattern> invoke;
-        if (SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&invoke)))) invoke->Invoke();
+        if (SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&invoke))) && invoke) invoke->Invoke();
+        else if (toolbar) {
+            ComPtr<IUIAutomationLegacyIAccessiblePattern> legacy;
+            if (SUCCEEDED(element->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId, IID_PPV_ARGS(&legacy))) && legacy)
+                legacy->DoDefaultAction();
+        }
     }
 }
 } // namespace
@@ -357,12 +526,13 @@ void SystemTray::Refresh() {
     wake_.notify_all();
 }
 void SystemTray::Activate(const SystemTrayIcon& icon, bool contextMenu, RECT sourceBounds) {
-    if (!icon.visibleInTaskbar) return;
+    if (!icon.active || !icon.visibleInTaskbar) return;
     std::lock_guard lock(mutex_);
     if (actions_.size() < 8) actions_.push_back({icon, contextMenu, sourceBounds});
     wake_.notify_all();
 }
 void SystemTray::Run(std::stop_token stop) {
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(initialized)) return;
     {
@@ -383,8 +553,8 @@ void SystemTray::Run(std::stop_token stop) {
                 actions.swap(actions_);
             }
             try {
-                if (!actions.empty() && !automation) {
-                    CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation));
+                if (!automation) {
+                    CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation));
                     ComPtr<IUIAutomation2> automationOptions;
                     if (automation && SUCCEEDED(automation.As(&automationOptions))) {
                         automationOptions->put_ConnectionTimeout(800);
@@ -398,15 +568,14 @@ void SystemTray::Run(std::stop_token stop) {
                 }
                 if (stop.stop_requested()) break;
                 if (refresh) {
-                    auto icons = ReadIcons(factory.Get());
+                    std::vector<SystemTrayIcon> previousIcons;
                     {
                         std::lock_guard lock(mutex_);
-                        // Reuse decoded pixels and UI-thread-owned D2D bitmaps.
-                        for (auto& icon : icons) {
-                            const auto old = std::find_if(icons_.begin(), icons_.end(), [&](const auto& entry) { return entry.key == icon.key; });
-                            if (old != icons_.end() && old->image->width == icon.image->width && old->image->height == icon.image->height &&
-                                old->image->pixels == icon.image->pixels) icon.image = old->image;
-                        }
+                        previousIcons = icons_;
+                    }
+                    auto icons = ReadIcons(factory.Get(), automation.Get(), previousIcons);
+                    {
+                        std::lock_guard lock(mutex_);
                         icons_ = std::move(icons);
                     }
                     PostMessageW(receiver_, systemTrayChangedMessage, 0, 0);

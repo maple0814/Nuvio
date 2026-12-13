@@ -1,4 +1,5 @@
-param([string]$Report = '', [ValidateSet('release','debug','portable')][string]$Preset = 'release')
+param([string]$Report = '', [ValidateSet('release','debug','portable')][string]$Preset = 'release',
+    [switch]$CurrentApplicationOnly, [switch]$VerifyShowDesktop, [switch]$SkipCurrentApplication)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root "out\build\$Preset\Nuvio.exe"
@@ -45,8 +46,14 @@ public sealed class StatusTrayFixture : NativeWindow, IDisposable {
     }
     void Register() {
         var data = new Notification { Size = (uint)Marshal.SizeOf(typeof(Notification)), Window = Handle,
-            Id = 72, Flags = 0x27, Callback = 0x8001, Icon = SystemIcons.Information.Handle, Tip = Label, Guid = IconGuid };
+            Id = 72, Flags = 0xa7, Callback = 0x8001, Icon = SystemIcons.Information.Handle, Tip = Label, Guid = IconGuid };
         Shell_NotifyIcon(0, ref data); data.Version = Version4 ? 4u : 0u; Shell_NotifyIcon(4, ref data);
+    }
+    public bool Modify(bool warning) {
+        var data = new Notification { Size = (uint)Marshal.SizeOf(typeof(Notification)), Window = Handle,
+            Id = 72, Flags = 0xa6, Icon = (warning ? SystemIcons.Warning : SystemIcons.Information).Handle,
+            Tip = warning ? "Nuvio live warning" : Label, Guid = IconGuid };
+        return Shell_NotifyIcon(1, ref data);
     }
     void Remove() {
         var data = new Notification { Size = (uint)Marshal.SizeOf(typeof(Notification)), Window = Handle, Id = 72, Flags = 0x20, Guid = IconGuid };
@@ -147,12 +154,54 @@ public sealed class StatusTrayFixture : NativeWindow, IDisposable {
     }
     public static void SelectMenuItem(IntPtr window, uint item, bool openSubmenu) {
         Rect bounds = ItemBounds(window, item);
-        if (!SetCursorPos((bounds.Left + bounds.Right) / 2, (bounds.Top + bounds.Bottom) / 2))
-            throw new Exception("Could not point at tray menu item");
+        if (!SetCursorPos((bounds.Left + bounds.Right) / 2, (bounds.Top + bounds.Bottom) / 2)) {
+            // Both native fixture menus have unique initial letters, even without mouse input.
+            uint process;
+            GetWindowThreadProcessId(window, out process);
+            string label = MenuLabel(window, item);
+            if (process != System.Diagnostics.Process.GetCurrentProcess().Id ||
+                (label != "Regression command" && label != "More" && label != "Nested command"))
+                throw new Exception("Cannot move the pointer to the target menu item");
+            PostMessage(window, 0x102, (IntPtr)label[0], IntPtr.Zero);
+            return;
+        }
         Thread.Sleep(100);
         if (openSubmenu) return;
+        Point cursor;
+        if (!GetCursorPos(out cursor) || WindowFromPoint(cursor) != window || cursor.X < bounds.Left ||
+            cursor.X >= bounds.Right || cursor.Y < bounds.Top || cursor.Y >= bounds.Bottom)
+            throw new Exception("Pointer left the target menu item");
         mouse_event(2, 0, 0, 0, UIntPtr.Zero);
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void ClickAt(IntPtr window, int x, int y) {
+        if (WindowFromPoint(new Point { X = x, Y = y }) != window) throw new Exception("Click target is covered");
+        if (!SetCursorPos(x, y)) {
+            Rect rect;
+            GetWindowRect(window, out rect);
+            var point = (IntPtr)((x - rect.Left) | ((y - rect.Top) << 16));
+            PostMessage(window, 0x201, (IntPtr)1, point);
+            PostMessage(window, 0x202, IntPtr.Zero, point);
+            return;
+        }
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    public static uint MenuState(IntPtr window, uint item) {
+        var info = new MenuInfo { Size = (uint)Marshal.SizeOf(typeof(MenuInfo)) };
+        if (!GetMenuBarInfo(window, -4, 0, ref info)) throw new Exception("Could not query popup menu");
+        return GetMenuState(info.Menu, item, 0x400);
+    }
+    [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr menu, uint item, uint flags);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetMenuString(IntPtr menu, uint item, StringBuilder text, int count, uint flags);
+    public static string MenuLabel(IntPtr window, uint item) {
+        var info = new MenuInfo { Size = (uint)Marshal.SizeOf(typeof(MenuInfo)) };
+        if (!GetMenuBarInfo(window, -4, 0, ref info)) throw new Exception("Could not query popup menu");
+        var text = new StringBuilder(1024);
+        GetMenuString(info.Menu, item, text, text.Capacity, 0x400);
+        return text.ToString();
     }
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -215,7 +264,7 @@ public sealed class StatusTrayFixture : NativeWindow, IDisposable {
         public uint Size, Flags; public IntPtr Window, Id; public Rect Bounds;
         public IntPtr Instance, Text, Param, Reserved;
     }
-    public sealed class Tool { public string Text; public Rect Bounds; }
+    public sealed class Tool { public long Id; public string Text; public Rect Bounds; }
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int process);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll")] static extern IntPtr VirtualAllocEx(IntPtr process, IntPtr address, UIntPtr size, uint type, uint protection);
@@ -250,7 +299,7 @@ public sealed class StatusTrayFixture : NativeWindow, IDisposable {
                     if (value == '\0') break;
                     text.Append(value);
                 }
-                result.Add(new Tool { Text = text.ToString(), Bounds = tool.Bounds });
+                result.Add(new Tool { Id = tool.Id.ToInt64(), Text = text.ToString(), Bounds = tool.Bounds });
             }
             return result.ToArray();
         } finally {
@@ -293,10 +342,25 @@ function Refresh-Tray {
 }
 function Row { [StatusTrayFixture]::Row($panel) }
 function Bars { [StatusTrayFixture]::All($process.Id, 'WinDock.StatusBar', [IntPtr]::Zero) }
-function Tools($status) {
+function Tools($status, [switch]$Application, [switch]$Actions) {
     $tooltip = [StatusTrayFixture]::Find($process.Id, 'tooltips_class32', $status)
     Assert ($tooltip -ne [IntPtr]::Zero) 'A status bar has no tooltip window.'
-    [StatusTrayFixture]::Tools($process.Id, $tooltip)
+    # A layout update can replace the tooltip entries between GETTOOLCOUNT and ENUMTOOLS.
+    for ($attempt = 0; $attempt -lt 4; $attempt++) {
+        try {
+            $entries = [StatusTrayFixture]::Tools($process.Id, $tooltip)
+            break
+        } catch {
+            if ($attempt -eq 3 -or $_.Exception.GetBaseException().Message -ne 'Could not enumerate tooltip') { throw }
+            Start-Sleep -Milliseconds 25
+        }
+    }
+    $entries | Where-Object {
+        if ($Application -and $Actions) { $_.Id -in 0x10000, 0x10001, 0x10002 }
+        elseif ($Application) { $_.Id -eq 0x10000 }
+        elseif ($Actions) { $_.Id -in 0x10001, 0x10002 }
+        else { $_.Id -lt 0x10000 }
+    }
 }
 function Assert-Bars {
     $bars = @(Bars)
@@ -315,7 +379,7 @@ function Assert-Bars {
             $bounds.Top -eq $display.Info.Bounds.Top) 'A status bar does not span the top of its display.'
         $height = [int][Math]::Round(34 * [StatusTrayFixture]::GetDpiForWindow($bar) / 96.0, [MidpointRounding]::AwayFromZero)
         Assert ($bounds.Bottom - $bounds.Top -eq $height) "A status bar has the wrong DPI-scaled height, actual $($bounds.Bottom - $bounds.Top), expected $height."
-        Assert ($display.Info.Work.Top -eq $bounds.Bottom) 'The display work area does not reserve the status bar.'
+        Assert ($display.Info.Work.Top -eq $bounds.Bottom) "The display work area top is $($display.Info.Work.Top), status bar bottom is $($bounds.Bottom)."
         $labels = @((Tools $bar) | ForEach-Object { $_.Text }) | ConvertTo-Json -Compress
         if ($null -eq $expected) { $expected = $labels }
         else { Assert ($labels -eq $expected) 'Displays have different tray icon contents or order.' }
@@ -324,8 +388,38 @@ function Assert-Bars {
 function Count-Icons {
     Assert-Bars
     $status = Find 'WinDock.StatusBar'
-    $tooltip = [StatusTrayFixture]::Find($process.Id, 'tooltips_class32', $status)
-    (Send $tooltip 0x40d).ToInt32()
+    @(Tools $status).Count
+}
+function Get-FixtureColor([string]$label) {
+    $bar = Find 'WinDock.StatusBar'
+    try {
+        Wait-DockTestState {
+            try { $script:liveTool = @((Tools $bar) | Where-Object { $_.Text -eq $label })[0] }
+            catch { return $false } # A layout pass can replace the tools during enumeration.
+            $null -ne $liveTool
+        } "The live tray tooltip did not update to '$label'."
+    } catch {
+        $actual = @((Tools $bar) | Where-Object { $_.Text -match 'Nuvio (live|status tray)' }).Text
+        throw "$($_.Exception.Message) Found '$actual'."
+    }
+    $tool = $liveTool
+    $bounds = [StatusTrayFixture+Rect]::new()
+    [void][StatusTrayFixture]::GetWindowRect($bar, [ref]$bounds)
+    $width = $tool.Bounds.Right - $tool.Bounds.Left
+    $height = $bounds.Bottom - $bounds.Top
+    $image = [Drawing.Bitmap]::new($width, $height)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    try {
+        $graphics.CopyFromScreen(($bounds.Left + $tool.Bounds.Left), $bounds.Top, 0, 0, $image.Size)
+        $yellow = 0
+        for ($y = 0; $y -lt $height; $y++) {
+            for ($x = 0; $x -lt $width; $x++) {
+                $color = $image.GetPixel($x, $y)
+                if ($color.R -gt 180 -and $color.G -gt 120 -and $color.B -lt 110) { $yellow++ }
+            }
+        }
+        return $yellow
+    } finally { $graphics.Dispose(); $image.Dispose() }
 }
 function Start-Dock {
     $script:process = Start-DockTestProcess $exe $profile
@@ -340,6 +434,181 @@ function Start-Dock {
 function Stop-Dock {
     [void][StatusTrayFixture]::PostMessage($main, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
     Assert ($process.WaitForExit(5000) -and $process.ExitCode -eq 0) 'Nuvio did not close normally.'
+}
+function Focus-ApplicationFixture($window) {
+    if ([StatusTrayFixture]::SetCursorPos($window.Left + 30, $window.Top + 80)) {
+        [StatusTrayFixture]::ClickAt($window.Handle, $window.Left + 30, $window.Top + 80)
+    } else {
+        $window.Activate()
+    }
+    Wait-DockTestState {
+        [Windows.Forms.Application]::DoEvents()
+        [StatusTrayFixture]::GetForegroundWindow() -eq $window.Handle
+    } 'The application fixture could not acquire focus.'
+}
+function Assert-ApplicationTip([string]$text) {
+    foreach ($bar in @(Bars)) {
+        Wait-DockTestState { (Tools $bar -Application).Text -eq $text } 'The status bar did not follow the current application or window title.'
+        Assert $true 'The status bar shows the expected app label.'
+    }
+}
+function Click-BarTool($bar, $tool) {
+    $bounds = [StatusTrayFixture+Rect]::new()
+    [void][StatusTrayFixture]::GetWindowRect($bar, [ref]$bounds)
+    [StatusTrayFixture]::ClickAt($bar, $bounds.Left + [int](($tool.Bounds.Left + $tool.Bounds.Right) / 2),
+        $bounds.Top + [int](($tool.Bounds.Top + $tool.Bounds.Bottom) / 2))
+}
+function Test-CurrentApplication {
+    Assert ((Send (Control 404) 0xf0).ToInt32() -eq 1) 'The current application should default to visible.'
+    Assert ((Send (Control 405) 0xf0).ToInt32() -eq 0) 'The window title should default to hidden.'
+    $appName = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileVersionInfo.FileDescription
+    $work = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $windows = @([Windows.Forms.Form]::new(), [Windows.Forms.Form]::new())
+    try {
+        for ($index = 0; $index -lt $windows.Count; $index++) {
+            $window = $windows[$index]
+            $window.StartPosition = 'Manual'
+            $window.Bounds = [Drawing.Rectangle]::new($work.Left + 24 + 350 * $index, $work.Top + 60, 310, 200)
+            $window.TopMost = $true
+            $window.Text = "Status bar window $index"
+            if ($index -eq 0) { $window.Show() }
+        }
+        Focus-ApplicationFixture $windows[0]
+        Assert-ApplicationTip $appName
+        $singleWidths = @{}
+        foreach ($bar in @(Bars)) {
+            $tool = Tools $bar -Application
+            $singleWidths[$bar] = $tool.Bounds.Right - $tool.Bounds.Left
+            Click-BarTool $bar $tool
+            Start-Sleep -Milliseconds 250
+            Assert (![StatusTrayFixture]::IsWindowVisible((Find '#32768'))) 'A single window opened a window picker.'
+            Assert ([StatusTrayFixture]::GetForegroundWindow() -eq $windows[0].Handle) 'The single window lost focus.'
+        }
+        $windows[1].Show()
+        foreach ($bar in @(Bars)) {
+            Wait-DockTestState {
+                $tool = Tools $bar -Application
+                $tool.Bounds.Right - $tool.Bounds.Left -gt $singleWidths[$bar]
+            } 'Opening a second window did not reserve room for the dropdown arrow.'
+        }
+        Focus-ApplicationFixture $windows[0]
+        Click 405
+        Focus-ApplicationFixture $windows[0]
+        Assert-ApplicationTip "$appName`n$($windows[0].Text)"
+        $windows[0].Text = 'Updated status bar title'
+        Assert-ApplicationTip "$appName`n$($windows[0].Text)"
+        $windows[1].WindowState = 'Minimized'
+        foreach ($bar in @(Bars)) {
+            Focus-ApplicationFixture $windows[0]
+            Assert-ApplicationTip "$appName`n$($windows[0].Text)"
+            $tool = Tools $bar -Application
+            $bounds = [StatusTrayFixture+Rect]::new()
+            [void][StatusTrayFixture]::GetWindowRect($bar, [ref]$bounds)
+            $corner = [StatusTrayFixture+Point]::new()
+            $corner.X = $bounds.Left + $tool.Bounds.Left + 2
+            $corner.Y = $bounds.Top + 1
+            Assert ([StatusTrayFixture]::WindowFromPoint($corner) -eq $bar) 'The transparent app button lost its hit area.'
+            [StatusTrayFixture]::ClickAt($bar, $corner.X, $bounds.Top + [int](($bounds.Bottom - $bounds.Top) / 2))
+            Wait-DockTestState { ($script:applicationMenu = Find '#32768') -and [StatusTrayFixture]::IsWindowVisible($applicationMenu) } 'The current app did not open its window menu.'
+            try {
+                # A native menu becomes visible before its opening animation reaches the anchor.
+                Wait-DockTestState {
+                    $position = [StatusTrayFixture+Rect]::new()
+                    [StatusTrayFixture]::GetWindowRect($applicationMenu, [ref]$position) -and
+                        $position.Bottom -gt $position.Top -and [Math]::Abs($position.Top - $bounds.Bottom) -le 2
+                } 'The application menu did not settle at the bottom of the status bar.' 1500
+                $popup = [StatusTrayFixture+Rect]::new()
+                [void][StatusTrayFixture]::GetWindowRect($applicationMenu, [ref]$popup)
+                Assert ([StatusTrayFixture]::MonitorFromWindow($applicationMenu, 2) -eq [StatusTrayFixture]::MonitorFromWindow($bar, 2)) 'The window menu appeared on the wrong display.'
+                Assert ([Math]::Abs($popup.Top - $bounds.Bottom) -le 2) 'The window menu appeared away from its status bar.'
+                $dpi = [StatusTrayFixture]::GetDpiForWindow($bar)
+                $preview = [Drawing.Bitmap]::new([Math]::Max($popup.Right - $bounds.Left + 8, $tool.Bounds.Right + 8), $popup.Bottom - $bounds.Top + 8)
+                $graphics = [Drawing.Graphics]::FromImage($preview)
+                try {
+                    $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $preview.Size)
+                    $preview.Save((Join-Path (Split-Path -Parent $Report) "current-app-$dpi.png"), [Drawing.Imaging.ImageFormat]::Png)
+                } finally { $graphics.Dispose(); $preview.Dispose() }
+                $first = [StatusTrayFixture]::MenuState($applicationMenu, 0)
+                $second = [StatusTrayFixture]::MenuState($applicationMenu, 1)
+                Assert ($first -ne [uint32]::MaxValue -and $second -ne [uint32]::MaxValue -and
+                    (($first -bxor $second) -band 8) -ne 0) 'The window menu did not mark the active window.'
+                $choice = [uint32](($first -band 8) -ne 0)
+                $label = [StatusTrayFixture]::MenuLabel($applicationMenu, $choice)
+                Assert ($label -eq $windows[1].Text) 'The menu marked the wrong window as active.'
+                $menuForeground = [StatusTrayFixture]::GetForegroundWindow()
+                [StatusTrayFixture]::SelectMenuItem($applicationMenu, $choice, $false)
+                try { Wait-DockTestState {
+                        [Windows.Forms.Application]::DoEvents()
+                        [StatusTrayFixture]::GetForegroundWindow() -eq $windows[1].Handle -and ![StatusTrayFixture]::IsIconic($windows[1].Handle)
+                    } 'Selecting a window did not restore and activate it.'
+                } catch {
+                    throw "$($_.Exception.Message) Menu selected '$label' at $choice with foreground $menuForeground. Foreground $([StatusTrayFixture]::GetForegroundWindow()), target $($windows[1].Handle), minimized $([StatusTrayFixture]::IsIconic($windows[1].Handle))."
+                }
+                Assert-ApplicationTip "$appName`n$($windows[1].Text)"
+                $windows[1].WindowState = 'Minimized'
+            } finally {
+                if ([StatusTrayFixture]::IsWindowVisible($applicationMenu)) {
+                    [void][StatusTrayFixture]::PostMessage($bar, 0x1f, [IntPtr]::Zero, [IntPtr]::Zero)
+                }
+            }
+        }
+        $windows[1].Hide()
+        Focus-ApplicationFixture $windows[0]
+        Assert-ApplicationTip "$appName`n$($windows[0].Text)"
+        foreach ($bar in @(Bars)) {
+            # Read all three bounds together after the single-window layout has replaced the picker.
+            $buttons = @(Tools $bar -Application -Actions)
+            $power = $buttons | Where-Object Id -eq 0x10001
+            $desktop = $buttons | Where-Object Id -eq 0x10002
+            $app = $buttons | Where-Object Id -eq 0x10000
+            Assert ($power -and $app -and $desktop) 'A left-side status bar button is missing.'
+            Assert ($power.Bounds.Right -le $app.Bounds.Left -and $app.Bounds.Right -le $desktop.Bounds.Left) "The left-side buttons overlap or are out of order. Power ends at $($power.Bounds.Right), app spans $($app.Bounds.Left)-$($app.Bounds.Right), desktop starts at $($desktop.Bounds.Left)."
+            Click-BarTool $bar $power
+            Wait-DockTestState { ($script:powerMenu = Find '#32768') -and [StatusTrayFixture]::IsWindowVisible($powerMenu) } 'Power options did not open.'
+            try {
+                $labels = @(0, 1, 2, 4, 5 | ForEach-Object { [StatusTrayFixture]::MenuLabel($powerMenu, $_) })
+                Assert (($labels -join '|') -ceq 'Lock|Sleep|Sign out|Restart|Shut down') 'The power menu is missing an action.'
+                Assert ([StatusTrayFixture]::MonitorFromWindow($powerMenu, 2) -eq [StatusTrayFixture]::MonitorFromWindow($bar, 2)) 'The power menu opened on the wrong display.'
+                [StatusTrayFixture]::SelectMenuItem($powerMenu, 4, $false)
+                Wait-DockTestState { ($script:confirm = Find '#32770') -and [StatusTrayFixture]::IsWindowVisible($confirm) } 'Restart did not ask for confirmation.'
+            } finally {
+                if ([StatusTrayFixture]::IsWindowVisible($powerMenu)) { [void][StatusTrayFixture]::PostMessage($bar, 0x1f, [IntPtr]::Zero, [IntPtr]::Zero) }
+                if ([StatusTrayFixture]::IsWindowVisible($confirm)) { [void](Send $confirm 0x111 7) }
+            }
+            Wait-DockTestState { ![StatusTrayFixture]::IsWindowVisible($confirm) } 'The restart confirmation did not cancel.'
+            Click-BarTool $bar $app
+            Start-Sleep -Milliseconds 250
+            Assert (![StatusTrayFixture]::IsWindowVisible((Find '#32768'))) 'Closing the second window left a window picker.'
+        }
+        Click 404
+        Assert (![StatusTrayFixture]::IsWindowEnabled((Control 405))) 'The title switch stayed enabled with the current app hidden.'
+        foreach ($bar in @(Bars)) { Assert (@(Tools $bar -Application).Count -eq 0) 'Hiding the current application left a clickable area.' }
+        Stop-Dock; Start-Dock
+        Assert ((Send (Control 404) 0xf0).ToInt32() -eq 0) 'The current application setting did not survive restart.'
+        Assert ((Send (Control 405) 0xf0).ToInt32() -eq 1) 'The title setting did not survive restart.'
+        Click 404; Click 405
+        if ($VerifyShowDesktop) {
+            $shell = New-Object -ComObject Shell.Application
+            $windows[1].WindowState = 'Normal'
+            $windows[1].Show()
+            Focus-ApplicationFixture $windows[0]
+            Assert-ApplicationTip $appName
+            $bar = Find 'WinDock.StatusBar'
+            try {
+                $desktop = Tools $bar -Actions | Where-Object Id -eq 0x10002
+                Click-BarTool $bar $desktop
+                Wait-DockTestState {
+                    [Windows.Forms.Application]::DoEvents()
+                    [StatusTrayFixture]::IsIconic($windows[0].Handle) -and [StatusTrayFixture]::IsIconic($windows[1].Handle)
+                } 'Show Desktop did not minimize both windows.'
+                Click-BarTool $bar (Tools $bar -Actions | Where-Object Id -eq 0x10002)
+                Start-Sleep -Milliseconds 300
+                Assert ([StatusTrayFixture]::IsIconic($windows[0].Handle) -and [StatusTrayFixture]::IsIconic($windows[1].Handle)) 'A second Show Desktop click restored windows.'
+            } finally { $shell.UndoMinimizeALL() }
+        }
+    } finally {
+        foreach ($window in $windows) { $window.Dispose() }
+    }
 }
 function Capture-Panel([string]$name) {
     $bounds = [StatusTrayFixture+Rect]::new()
@@ -384,9 +653,13 @@ function Activate-FixtureOnBar($status, [bool]$contextMenu, [bool]$submenu = $fa
     if ($contextMenu) {
         [void](Send $status 0x7b $status.ToInt64() ((($bounds.Left + $x) -band 0xffff) -bor ((($bounds.Top + $y) -band 0xffff) -shl 16)))
     } else { [void](Send $status 0x202 0 ($x -bor ($y -shl 16))) }
-    Wait-DockTestState {
-        if ($contextMenu) { $fixture.ContextMenus -gt $before } else { $fixture.Activations -gt $before }
-    } 'The top bar did not deliver the tray activation.'
+    try {
+        Wait-DockTestState {
+            if ($contextMenu) { $fixture.ContextMenus -gt $before } else { $fixture.Activations -gt $before }
+        } 'The top bar did not deliver the tray activation.'
+    } catch {
+        throw "$($_.Exception.Message) Label '$($tool.Text)', context menu $contextMenu, submenu $submenu, point $($bounds.Left + $x),$($bounds.Top + $y), status bar $status, activation counts $before/$($fixture.Activations)/$($fixture.ContextMenus)."
+    }
     Assert $true 'Tray activation delivered.'
     if ($contextMenu) {
         $script:menu = [IntPtr]::Zero
@@ -461,12 +734,12 @@ $cursor = [StatusTrayFixture+Point]::new()
 $initialDisplays = @([StatusTrayFixture]::Displays())
 $displayCount = $initialDisplays.Count
 try {
-    [IO.File]::WriteAllText($config, "[Dock]`r`nLanguage=1`r`nFollowMouseMonitor=0`r`nHideWindowsTaskbar=0`r`nStatusBarMaterial=2`r`nStatusBarOpacity=0`r`n", [Text.Encoding]::Unicode)
+    [IO.File]::WriteAllText($config, "[Dock]`r`nLanguage=0`r`nFollowMouseMonitor=0`r`nHideWindowsTaskbar=0`r`nStatusBarMaterial=2`r`nStatusBarOpacity=0`r`n", [Text.Encoding]::Unicode)
     $fixture = [StatusTrayFixture]::new()
     Wait-DockTestState {
         $script:key = Get-ChildItem -LiteralPath 'HKCU:\Control Panel\NotifyIconSettings' | Where-Object {
-            $guid = (Get-ItemProperty -LiteralPath $_.PSPath).IconGuid
-            $guid -and [guid]$guid -eq $fixture.IconGuid
+            $values = Get-ItemProperty -LiteralPath $_.PSPath
+            $values.IconGuid -and [guid]$values.IconGuid -eq $fixture.IconGuid -and $values.ExecutablePath
         } | Select-Object -First 1
         $null -ne $key
     } 'Explorer did not register the fixture.'
@@ -474,26 +747,40 @@ try {
     $fixture.Reregister()
     Set-ItemProperty -LiteralPath $key.PSPath -Name InitialTooltip -Type String -Value ([StatusTrayFixture]::Label)
     Start-Dock
+    if (!$SkipCurrentApplication) { Test-CurrentApplication }
+    if ($CurrentApplicationOnly) {
+        Stop-Dock
+        $result = [pscustomobject]@{ passed = $true; checks = $checks; displays = $displayCount; profile = $profile }
+        $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $Report -Encoding utf8
+        $result
+        return
+    }
     Assert ((Row) -ne [IntPtr]::Zero) 'The active folded icon is missing from Settings.'
-    Assert (![StatusTrayFixture]::IsWindowEnabled((Row))) 'A Windows-folded icon should have a disabled switch.'
-    Assert ((Send (Row) 0xf0).ToInt32() -eq 0) 'A Windows-folded icon should be unchecked.'
+    Assert ([StatusTrayFixture]::IsWindowEnabled((Row))) 'A Windows-folded icon should remain configurable in Nuvio.'
+    Assert ((Send (Row) 0xf0).ToInt32() -eq 1) 'An icon should default to enabled in Nuvio regardless of Windows visibility.'
     $foldedCount = Count-Icons
+    [void](Send (Row) 0xf5)
+    Assert ((Count-Icons) -eq $foldedCount) 'Changing a Nuvio selection exposed a Windows-folded icon.'
+    Assert ((Get-ItemProperty -LiteralPath $key.PSPath).IsPromoted -eq 0) 'Changing a Nuvio selection changed Windows tray visibility.'
+    [void](Send (Row) 0xf5)
     Remove-ItemProperty -LiteralPath $key.PSPath -Name IsPromoted
     Refresh-Tray
-    Assert (![StatusTrayFixture]::IsWindowEnabled((Row))) 'A missing Windows visibility preference should use overflow placement.'
+    Assert ([StatusTrayFixture]::IsWindowEnabled((Row))) 'A missing Windows visibility preference should not prevent configuring Nuvio.'
     Assert ((Count-Icons) -eq $foldedCount) 'A missing Windows visibility preference exposed an overflow icon.'
     $overflow = [StatusTrayFixture]::FindWindow('TopLevelWindowForOverflowXamlIsland', $null)
     if (![StatusTrayFixture]::IsWindowVisible($overflow)) {
         $tray = [System.Windows.Automation.AutomationElement]::FromHandle([StatusTrayFixture]::FindWindow('Shell_TrayWnd', $null))
         $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'SystemTrayIcon')
         $expand = $tray.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-        $invoke = $expand.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-        $invoke.Invoke()
-        try {
-            Refresh-Tray
-            Assert (![StatusTrayFixture]::IsWindowEnabled((Row))) 'Opening overflow made a folded icon selectable.'
-            Assert ((Count-Icons) -eq $foldedCount) 'Opening overflow exposed folded icons in the top bar.'
-        } finally { $invoke.Invoke() }
+        if ($null -ne $expand) {
+            $invoke = $expand.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $invoke.Invoke()
+            try {
+                Refresh-Tray
+                Assert ([StatusTrayFixture]::IsWindowEnabled((Row))) 'Opening overflow disabled the Nuvio selection.'
+                Assert ((Count-Icons) -eq $foldedCount) 'Opening overflow exposed folded icons in the top bar.'
+            } finally { $invoke.Invoke() }
+        }
     }
     Set-ItemProperty -LiteralPath $key.PSPath -Name IsPromoted -Type DWord -Value 1
     $fixture.Reregister(); Refresh-Tray
@@ -503,11 +790,21 @@ try {
     Start-Sleep -Milliseconds 500
     Assert-Bars
     [void](Send $main ([StatusTrayFixture]::RegisterWindowMessage('TaskbarCreated')))
-    Start-Sleep -Milliseconds 600
+    Wait-DockTestState {
+        $displays = @([StatusTrayFixture]::Displays())
+        @($displays | Where-Object { $_.Info.Work.Top -eq $_.Info.Bounds.Top }).Count -eq 0
+    } 'Explorer did not restore the status bar work areas after TaskbarCreated.'
     Assert-Bars
     Assert ([StatusTrayFixture]::IsWindowEnabled((Row))) 'The Windows-promoted icon switch did not become available.'
     Assert ((Send (Row) 0xf0).ToInt32() -eq 1) 'Promoted icons should default to enabled.'
     Assert ((Count-Icons) -eq $foldedCount + 1) 'The promoted icon did not appear in the top bar.'
+    $initialYellow = Get-FixtureColor ([StatusTrayFixture]::Label)
+    Assert ($fixture.Modify($true)) 'Changing a notification failed.'
+    Refresh-Tray
+    Assert ((Get-FixtureColor 'Nuvio live warning') -gt $initialYellow + 4) 'The live warning icon did not replace the information icon.'
+    Assert ($fixture.Modify($false)) 'Restoring the notification failed.'
+    Refresh-Tray
+    Assert ((Get-FixtureColor ([StatusTrayFixture]::Label)) -le $initialYellow + 4) 'The original icon was not restored.'
     Capture-Bars
     Activate-Fixture $false
     Activate-Fixture $true
@@ -563,7 +860,7 @@ try {
     finally { Click 245; Click 202 }
     Set-ItemProperty -LiteralPath $key.PSPath -Name IsPromoted -Type DWord -Value 0
     $fixture.Reregister(); Refresh-Tray
-    Assert (![StatusTrayFixture]::IsWindowEnabled((Row))) 'The icon remained selectable after Windows folded it.'
+    Assert ([StatusTrayFixture]::IsWindowEnabled((Row))) 'The icon became unavailable for Nuvio after Windows folded it.'
     Assert ((Count-Icons) -eq $foldedCount) 'An icon folded by Windows remained in the top bar.'
     Set-ItemProperty -LiteralPath $key.PSPath -Name IsPromoted -Type DWord -Value 1
     $fixture.Reregister(); Refresh-Tray
@@ -572,12 +869,18 @@ try {
     [void](Send $panel 0x115 7 ((Control 366).ToInt64()))
     $guid = $fixture.IconGuid
     $fixture.Dispose(); $fixture = $null; Refresh-Tray
-    Assert ((Row) -eq [IntPtr]::Zero) 'An exited application remained in the icon list.'
+    Assert ((Row) -ne [IntPtr]::Zero) 'A previously recorded application disappeared after exit.'
+    Assert ([StatusTrayFixture]::IsWindowEnabled((Row))) 'An offline application could not be configured in Nuvio.'
+    Assert ((Send (Row) 0xf0).ToInt32() -eq 0) 'An offline application lost its saved Nuvio selection.'
     Assert ([StatusTrayFixture]::GetPrivateProfileInt('StatusBarTrayIcons', $key.PSChildName, -1, $config) -eq 0) 'An exited application lost its saved preference.'
+    [void](Send (Row) 0xf5)
+    Assert ([StatusTrayFixture]::GetPrivateProfileInt('StatusBarTrayIcons', $key.PSChildName, -1, $config) -eq 1) 'An offline selection was not saved.'
     $fixture = [StatusTrayFixture]::new($guid); Refresh-Tray
     Assert ((Row) -ne [IntPtr]::Zero) 'A returning application is missing from Settings.'
-    Assert ((Send (Row) 0xf0).ToInt32() -eq 0) 'A returning application lost its disabled preference.'
-    Assert ((Count-Icons) -eq $foldedCount) 'A disabled icon reappeared when its application returned.'
+    Assert ((Send (Row) 0xf0).ToInt32() -eq 1) 'A returning application lost its offline selection.'
+    Assert ((Count-Icons) -eq $foldedCount + 1) 'An enabled icon did not appear when its application returned.'
+    [void](Send (Row) 0xf5)
+    Assert ((Count-Icons) -eq $foldedCount) 'Disabling a returning application did not hide its icon.'
     [void](Send $panel 0x115 6 ((Control 366).ToInt64()))
     foreach ($cycle in 1..3) {
         Click 387

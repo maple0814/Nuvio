@@ -9,17 +9,20 @@
 #include <thread>
 
 namespace dock {
-inline constexpr UINT systemTrayChangedMessage = WM_APP + 48;
+inline constexpr UINT systemTrayChangedMessage = WM_APP + 58;
 
 struct SystemTrayIcon {
     std::wstring key, name, tooltip, executablePath;
+    std::wstring initialName;
+    FILETIME registryWriteTime{};
+    bool active = false;
     bool visibleInTaskbar = false;
+    bool toolbar = false;
     NOTIFYICONIDENTIFIER identifier{sizeof(NOTIFYICONIDENTIFIER)};
     std::shared_ptr<const IconImage> image;
 };
 
-// Explorer owns the notification area. Read its live identifiers and cached
-// icon images, and delegate activation to its accessibility provider.
+// Explorer owns the notification area and handles activation through UI Automation.
 class SystemTray {
 public:
     explicit SystemTray(HWND receiver);

@@ -58,15 +58,18 @@ struct Resources {
         metrics.cbSize = sizeof(metrics);
         const wchar_t* family = SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0) ?
             metrics.lfMessageFont.lfFaceName : settingsTheme::fontFamily;
-        constexpr std::array<float, static_cast<std::size_t>(Font::Count)> sizes{13, 13, 18, 13, 10.5f, 26, 12, 11.5f, 10.5f};
+        constexpr std::array<float, static_cast<std::size_t>(Font::Count)> sizes{
+            13, 13, 18, 13, 10.5f, 26, 12, 11.5f, 10.5f, 13
+        };
         for (std::size_t i = 0; i < fonts.size(); ++i) {
+            const auto font = static_cast<Font>(i);
             // Share body formats to avoid extra Latin/CJK font caches in short-lived panels.
-            if (i == 1 || i == 3) {
+            if (font == Font::Small) {
                 fonts[i] = fonts[0];
                 continue;
             }
-            const auto font = static_cast<Font>(i);
-            const bool semibold = font == Font::Title || font == Font::Heading || font == Font::Section || font == Font::Result;
+            const bool semibold = font == Font::Title || font == Font::Emphasis || font == Font::Heading ||
+                font == Font::Section || font == Font::Result;
             Check(textFactory->CreateTextFormat(family, nullptr,
                 semibold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sizes[i], L"en-us",
@@ -374,6 +377,17 @@ D2D1_COLOR_F Color(COLORREF color, float alpha) {
 }
 D2D1_COLOR_F Alpha(D2D1_COLOR_F color, float alpha) { color.a = alpha; return color; }
 
+float TextWidth(std::wstring_view text, Font font) {
+    if (text.empty()) return 0;
+    auto& graphics = Graphics();
+    ComPtr<IDWriteTextLayout> layout;
+    Check(graphics.textFactory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()),
+        graphics.fonts[static_cast<std::size_t>(font)].Get(), 1000, 100, layout.GetAddressOf()), "UI text measurement");
+    DWRITE_TEXT_METRICS metrics{};
+    Check(layout->GetMetrics(&metrics), "UI text metrics");
+    return metrics.widthIncludingTrailingWhitespace;
+}
+
 LayeredSurface::LayeredSurface(SIZE size) : size_(size) {
     if (size.cx <= 0 || size.cy <= 0) throw std::runtime_error("Invalid layered surface size");
     BITMAPINFO info{};
@@ -391,12 +405,28 @@ LayeredSurface::LayeredSurface(SIZE size) : size_(size) {
         DeleteDC(dc_);
         throw std::runtime_error("Layered surface bitmap creation failed");
     }
+    pixels_ = static_cast<const RGBQUAD*>(pixels);
     previous_ = SelectObject(dc_, bitmap_);
 }
 LayeredSurface::~LayeredSurface() {
     if (previous_) SelectObject(dc_, previous_);
     if (bitmap_) DeleteObject(bitmap_);
     if (dc_) DeleteDC(dc_);
+}
+std::optional<COLORREF> LayeredSurface::BackdropColor(HDC screen, POINT origin, LONG x, LONG y) const {
+    if (!screen || x < 0 || x >= size_.cx || y < 0 || y >= size_.cy) return {};
+    const COLORREF composite = GetPixel(screen, origin.x + x, origin.y + y);
+    if (composite == CLR_INVALID) return {};
+    if (!presentedAt_ || origin.x != presentedAt_->x || origin.y != presentedAt_->y) return composite;
+
+    // Recover the backdrop from the desktop's composited color and our premultiplied pixel.
+    const auto& pixel = pixels_[static_cast<std::size_t>(y) * size_.cx + x];
+    if (pixel.rgbReserved > 229) return {};
+    const auto recover = [&](int channel, int rendered) {
+        return std::clamp((channel - rendered) * 255 / (255 - pixel.rgbReserved), 0, 255);
+    };
+    return RGB(recover(GetRValue(composite), pixel.rgbRed), recover(GetGValue(composite), pixel.rgbGreen),
+        recover(GetBValue(composite), pixel.rgbBlue));
 }
 void LayeredSurface::Present(HWND window) {
     RECT bounds{};
@@ -406,6 +436,7 @@ void LayeredSurface::Present(HWND window) {
     if (!UpdateLayeredWindow(window, nullptr, &destination, &size_, dc_, &source, 0, &blend, ULW_ALPHA)) {
         throw std::runtime_error("Layered surface presentation failed");
     }
+    presentedAt_ = destination;
 }
 
 Canvas::Canvas(HDC destination, RECT rectangle, UINT dpi) :
@@ -605,13 +636,7 @@ bool MeasureMenu(MEASUREITEMSTRUCT* item) {
         float maximum = SolidMenu() ? 0.0f : 180.0f;
         for (const auto& entry : *activeMenu->items) {
             if (entry.separator) continue;
-            ComPtr<IDWriteTextLayout> layout;
-            auto& r = Graphics();
-            Check(r.textFactory->CreateTextLayout(entry.label.c_str(), static_cast<UINT32>(entry.label.size()),
-                r.fonts[0].Get(), 1000, 100, layout.GetAddressOf()), "Menu measurement");
-            DWRITE_TEXT_METRICS metrics{};
-            layout->GetMetrics(&metrics);
-            maximum = std::max(maximum, metrics.widthIncludingTrailingWhitespace);
+            maximum = std::max(maximum, TextWidth(entry.label));
         }
         const float solidMinimum = DockMenu() ? dockMenuMinimumWidth : settingsTheme::trayMenuMinimumWidth;
         activeMenu->width = SolidMenu() ?

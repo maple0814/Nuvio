@@ -65,12 +65,14 @@ set(dock_resource_dependencies
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/search-file.svg"
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/search-folder.svg"
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/search-clipboard.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/status-power.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/status-desktop.svg"
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/fluent-emoji-flat/LICENSE.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
 set_source_files_properties(src/resources.rc PROPERTIES
     OBJECT_DEPENDS "${dock_resource_dependencies}")
 target_link_libraries(Nuvio PRIVATE dock_model dock_applications
-    user32 gdi32 ole32 oleaut32 shell32 advapi32 d2d1 dwrite windowscodecs psapi dwmapi shlwapi winhttp comctl32 uxtheme uiautomationcore)
+    user32 gdi32 ole32 oleaut32 shell32 advapi32 d2d1 dwrite windowscodecs psapi dwmapi shlwapi winhttp comctl32 uxtheme uiautomationcore version powrprof)
 target_compile_definitions(Nuvio PRIVATE
     UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_options(Nuvio PRIVATE /MANIFEST:NO)

@@ -811,21 +811,19 @@ try {
     Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','StatusBarOpacity',-1,$config) -eq 35) 'Status bar opacity was not saved on release.'
     Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','Opacity',$saved.Opacity,$config) -eq $saved.Opacity) 'Status bar opacity changed Dock opacity.'
     $statusColor = [WinDockSettingsProbe]::GetDlgItem($panel,393)
+    Assert ((Send $statusColor 0x0146).ToInt32() -eq 5) 'The status bar should expose only its five built-in color themes.'
+    Assert ([WinDockSettingsProbe]::GetDlgItem($panel,394) -eq [IntPtr]::Zero) 'The status bar should not expose a custom color picker.'
     [void](Send $statusColor 0x014e 2)
     [void](Send $panel 0x0111 (393 -bor (1 -shl 16)) $statusColor.ToInt64())
     Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','StatusBarBackgroundColor',0,$config) -eq $presets[2]) 'Status bar theme color was not saved.'
     Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','BackgroundColor',$saved.BackgroundColor,$config) -eq $saved.BackgroundColor) 'Status bar theme color changed Dock color.'
-    [void][WinDockSettingsProbe]::PostMessage([WinDockSettingsProbe]::GetDlgItem($panel,394),0x00f5,[IntPtr]::Zero,[IntPtr]::Zero)
-    Wait-DockTestState { [WinDockSettingsProbe]::Find($process.Id,'#32770') -ne [IntPtr]::Zero } 'Status bar custom color dialog did not open.'
-    [void](Send ([WinDockSettingsProbe]::Find($process.Id,'#32770')) 0x0111 2)
-    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','StatusBarBackgroundColor',0,$config) -eq $presets[2]) 'Canceling the status bar color dialog changed its color.'
     foreach ($enabled in @($false,$true)) {
         Set-Check $panel 398 $enabled
         Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','StatusBarTrayIcons',-1,$config) -eq [int]$enabled) 'Status bar tray visibility was not saved.'
     }
     Set-Check $panel 387 $false
     Assert (![WinDockSettingsProbe]::IsWindowVisible($statusBar)) 'Disabling the status bar left its window visible.'
-    foreach ($id in @(389,390,391,393,394,396,398)) {
+    foreach ($id in @(389,390,391,393,396,398,403,404,405)) {
         Assert (![WinDockSettingsProbe]::IsWindowEnabled([WinDockSettingsProbe]::GetDlgItem($panel,$id))) "Disabled status bar control $id is still active."
     }
     Set-Check $panel 387 $true

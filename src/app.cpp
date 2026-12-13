@@ -9,10 +9,13 @@
 #include <shlobj.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <powrprof.h>
+#include <winver.h>
 #include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -34,7 +37,14 @@ constexpr float dockClockWidth = 128.0f;
 constexpr UINT applicationChanged = WM_APP + 1;
 constexpr UINT trayIconMessage = WM_APP + 6;
 constexpr UINT statusBarAppBarMessage = WM_APP + 55;
+constexpr UINT statusBarApplicationIconReady = WM_APP + 56;
+constexpr UINT statusBarMetadataReady = WM_APP + 57;
+static_assert(systemTrayChangedMessage != quickSearchFilesMessage);
 constexpr UINT testDockStateMessage = WM_APP + 49;
+constexpr UINT_PTR statusBarApplicationTool = 0x10000;
+constexpr UINT_PTR statusBarPowerTool = 0x10001, statusBarDesktopTool = 0x10002;
+constexpr int statusBarLeftMargin = 6, statusBarPowerWidth = 28, statusBarActionWidth = 32, statusBarActionGap = 4;
+constexpr int statusBarApplicationLabelInset = 32;
 constexpr UINT trayIconId = 1;
 constexpr GUID trayIconGuid{0xe958f320, 0xc465, 0x49c1, {0x8a, 0x2a, 0xf2, 0xa2, 0x85, 0xfb, 0xa7, 0xb8}};
 constexpr UINT settingsMenuCommand = 12;
@@ -44,6 +54,101 @@ constexpr wchar_t windowClass[] = L"WinDock.VisualPrototype";
 constexpr wchar_t statusBarWindowClass[] = L"WinDock.StatusBar";
 constexpr wchar_t startupRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t startupRunValue[] = L"Nuvio";
+
+enum class PowerAction : UINT { Lock = 1, Sleep, SignOut, Restart, ShutDown };
+
+bool RunPowerAction(PowerAction action) {
+    constexpr DWORD reason = SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED;
+    if (action == PowerAction::Lock) return LockWorkStation() != FALSE;
+    if (action == PowerAction::SignOut) return ExitWindowsEx(EWX_LOGOFF, reason) != FALSE;
+
+    TOKEN_PRIVILEGES request{}, previous{};
+    request.PrivilegeCount = 1;
+    request.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (!LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME, &request.Privileges[0].Luid)) return false;
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) return false;
+    DWORD bytes = sizeof(previous);
+    bool success = false;
+    if (AdjustTokenPrivileges(token, FALSE, &request, sizeof(previous), &previous, &bytes) && GetLastError() == ERROR_SUCCESS) {
+        if (action == PowerAction::Sleep) success = SetSuspendState(FALSE, FALSE, FALSE) != FALSE;
+        else success = ExitWindowsEx(action == PowerAction::Restart ? EWX_REBOOT : EWX_POWEROFF, reason) != FALSE;
+        AdjustTokenPrivileges(token, FALSE, &previous, 0, nullptr, nullptr);
+    }
+    CloseHandle(token);
+    return success;
+}
+
+COLORREF StatusBarForeground(D2D1_COLOR_F tint, float opacity, const std::vector<COLORREF>& backdrops) {
+    const auto channel = [](float srgb) {
+        return srgb <= 0.04045f ? srgb / 12.92f : std::pow((srgb + 0.055f) / 1.055f, 2.4f);
+    };
+    const auto luminance = [&](float red, float green, float blue) {
+        return 0.2126f * channel(red) + 0.7152f * channel(green) + 0.0722f * channel(blue);
+    };
+    const auto contrast = [](float background, bool white) {
+        return white ? 1.05f / (background + 0.05f) : (background + 0.05f) / 0.05f;
+    };
+    float blackContrast = std::numeric_limits<float>::max();
+    float whiteContrast = std::numeric_limits<float>::max();
+    const auto consider = [&](float red, float green, float blue) {
+        const auto brightness = luminance(std::lerp(red, tint.r, opacity),
+            std::lerp(green, tint.g, opacity), std::lerp(blue, tint.b, opacity));
+        blackContrast = std::min(blackContrast, contrast(brightness, false));
+        whiteContrast = std::min(whiteContrast, contrast(brightness, true));
+    };
+    if (backdrops.empty()) consider(tint.r, tint.g, tint.b);
+    else for (const auto backdrop : backdrops) {
+        const auto color = glass::Color(backdrop);
+        consider(color.r, color.g, color.b);
+    }
+    return whiteContrast > blackContrast ? RGB(255, 255, 255) : RGB(0, 0, 0);
+}
+
+std::wstring WindowTitle(HWND window) {
+    wchar_t title[1024]{};
+    return {title, static_cast<std::size_t>(GetWindowTextW(window, title, static_cast<int>(std::size(title))))};
+}
+
+IconSpec ReadApplicationMetadata(const LaunchEntry& entry) {
+    IconSpec icon{L"", entry.iconPath, SIID_APPLICATION, false, entry.iconIndex};
+    if (!entry.appId.empty()) {
+        const std::wstring path = L"shell:AppsFolder\\" + entry.appId;
+        Microsoft::WRL::ComPtr<IShellItem> item;
+        if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item)))) {
+            PWSTR name = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &name))) {
+                const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owned(name, CoTaskMemFree);
+                if (name && *name) icon.label = name;
+            }
+            icon.path = path;
+            return icon;
+        }
+    }
+    if (entry.executable.empty()) return icon;
+    const DWORD size = GetFileVersionInfoSizeW(entry.executable.c_str(), nullptr);
+    if (!size) return icon;
+    std::vector<BYTE> version(size);
+    if (!GetFileVersionInfoW(entry.executable.c_str(), 0, size, version.data())) return icon;
+    struct Translation { WORD language, codePage; };
+    void* translations = nullptr;
+    UINT bytes = 0;
+    if (VerQueryValueW(version.data(), L"\\VarFileInfo\\Translation", &translations, &bytes)) {
+        const auto* values = static_cast<const Translation*>(translations);
+        for (UINT index = 0; index < bytes / sizeof(Translation); ++index) {
+            wchar_t property[64]{};
+            swprintf_s(property, L"\\StringFileInfo\\%04x%04x\\FileDescription",
+                values[index].language, values[index].codePage);
+            void* description = nullptr;
+            UINT length = 0;
+            if (VerQueryValueW(version.data(), property, &description, &length) && length > 1) {
+                icon.label.assign(static_cast<const wchar_t*>(description), length - 1);
+                break;
+            }
+        }
+    }
+    return icon;
+}
 
 bool ClearTaskbarRecoveryRecord(const std::filesystem::path& configPath) {
     WritePrivateProfileStringW(L"Dock", L"TaskbarOverride", L"0", configPath.c_str());
@@ -125,6 +230,69 @@ std::vector<IconSpec> PreviewIcons(std::size_t count) {
 }
 
 } // namespace
+
+// Keep just the latest foreground request while Shell or a network path is busy.
+class App::ApplicationMetadata {
+    static bool SameSource(const LaunchEntry& first, const LaunchEntry& second) {
+        return first.appId == second.appId && first.executable == second.executable &&
+            first.iconPath == second.iconPath && first.iconIndex == second.iconIndex;
+    }
+    struct State {
+        std::mutex mutex;
+        std::condition_variable_any wake;
+        std::optional<LaunchEntry> pending;
+        std::list<std::pair<LaunchEntry, IconSpec>> recent;
+    };
+    std::shared_ptr<State> state_ = std::make_shared<State>();
+    std::jthread worker_;
+public:
+    explicit ApplicationMetadata(HWND receiver) : worker_([state = state_, receiver](std::stop_token stop) {
+        const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(initialized)) return;
+        while (!stop.stop_requested()) {
+            std::unique_lock lock(state->mutex);
+            if (!state->wake.wait(lock, stop, [&] { return state->pending.has_value(); })) break;
+            auto entry = std::move(*state->pending);
+            state->pending.reset();
+            lock.unlock();
+            try {
+                auto metadata = ReadApplicationMetadata(entry);
+                lock.lock();
+                if (stop.stop_requested()) break;
+                if (state->pending && SameSource(*state->pending, entry)) state->pending.reset();
+                state->recent.emplace_front(std::move(entry), std::move(metadata));
+                if (state->recent.size() > 128) state->recent.pop_back();
+                if (!state->pending) PostMessageW(receiver, statusBarMetadataReady, 0, 0);
+            } catch (...) {
+                OutputDebugStringW(L"Nuvio could not read foreground application metadata.\n");
+            }
+        }
+        CoUninitialize();
+    }) {}
+    ~ApplicationMetadata() {
+        std::lock_guard lock(state_->mutex);
+        worker_.request_stop();
+        worker_.detach();
+    }
+    IconSpec Get(const LaunchEntry& entry, Language language) {
+        if (entry.label.empty()) return {Texts(language).statusBarDesktopLabel, {}, SIID_DESKTOPPC, false, 0, IDR_ICON_DESKTOP};
+        if (_wcsicmp(std::filesystem::path(entry.executable).filename().c_str(), L"explorer.exe") == 0)
+            return {Texts(language).statusBarExplorerLabel, {}, SIID_FOLDER, false, 0, IDR_ICON_FOLDER};
+        std::lock_guard lock(state_->mutex);
+        auto& recent = state_->recent;
+        const auto cached = std::find_if(recent.begin(), recent.end(), [&](const auto& item) { return SameSource(item.first, entry); });
+        if (cached != recent.end()) {
+            state_->pending.reset();
+            recent.splice(recent.begin(), recent, cached);
+            auto icon = cached->second;
+            if (icon.label.empty()) icon.label = entry.label;
+            return icon;
+        }
+        state_->pending = entry;
+        state_->wake.notify_one();
+        return {entry.label, entry.iconPath, SIID_APPLICATION, false, entry.iconIndex};
+    }
+};
 
 void ParseOptions(Options& options) {
     int argc = 0;
@@ -284,12 +452,14 @@ void App::LoadSettings() {
     showStatusBar_ = GetPrivateProfileIntW(L"Dock", L"ShowStatusBar", 1, configPath_.c_str()) != 0;
     showStatusBarTray_ = GetPrivateProfileIntW(L"Dock", L"StatusBarTrayIcons", 1, configPath_.c_str()) != 0;
     showStatusBarIcon_ = GetPrivateProfileIntW(L"Dock", L"ShowStatusBarIcon", 1, configPath_.c_str()) != 0;
+    showStatusBarApplication_ = GetPrivateProfileIntW(L"Dock", L"ShowStatusBarApplication", 1, configPath_.c_str()) != 0;
+    showStatusBarWindowTitle_ = GetPrivateProfileIntW(L"Dock", L"ShowStatusBarWindowTitle", 0, configPath_.c_str()) != 0;
     statusBarAppearance_.material = static_cast<Material>(std::clamp(
         GetPrivateProfileIntW(L"Dock", L"StatusBarMaterial", 1, configPath_.c_str()), 0u, 2u));
     statusBarAppearance_.opacity = static_cast<float>(std::clamp(
         GetPrivateProfileIntW(L"Dock", L"StatusBarOpacity", 74, configPath_.c_str()), 0u, 100u));
-    statusBarAppearance_.background = GetPrivateProfileIntW(L"Dock", L"StatusBarBackgroundColor",
-        RGB(246, 247, 249), configPath_.c_str()) & 0x00ffffffu;
+    statusBarAppearance_.background = NearestStatusBarBackground(GetPrivateProfileIntW(L"Dock", L"StatusBarBackgroundColor",
+        RGB(246, 247, 249), configPath_.c_str()) & 0x00ffffffu);
     const bool pinsChanged = EnsureSystemPins(pins_, showSettings_, showDesktop_);
     if (!std::filesystem::exists(pinsPath) || pinsChanged ||
         GetPrivateProfileIntW(L"Pins", L"FolderShortcutMigrated", 0, pinsPath.c_str()) != 1) SavePins(pinsPath, pins_);
@@ -414,6 +584,8 @@ void App::SaveSettings() {
         {L"ShowStatusBar", showStatusBar_ ? L"1" : L"0"},
         {L"StatusBarTrayIcons", showStatusBarTray_ ? L"1" : L"0"},
         {L"ShowStatusBarIcon", showStatusBarIcon_ ? L"1" : L"0"},
+        {L"ShowStatusBarApplication", showStatusBarApplication_ ? L"1" : L"0"},
+        {L"ShowStatusBarWindowTitle", showStatusBarWindowTitle_ ? L"1" : L"0"},
         {L"StatusBarMaterial", std::to_wstring(static_cast<int>(statusBarAppearance_.material))},
         {L"StatusBarOpacity", std::to_wstring(static_cast<int>(statusBarAppearance_.opacity))},
         {L"StatusBarBackgroundColor", std::to_wstring(statusBarAppearance_.background)},
@@ -564,6 +736,9 @@ void App::DestroyStatusBar() noexcept {
     const bool wasConfiguring = std::exchange(configuringStatusBars_, true);
     if (window_) KillTimer(window_, statusBarTimer);
     systemTray_.reset();
+    statusBarApplicationIcons_.reset();
+    applicationMetadata_.reset();
+    statusBarApplicationIcon_ = {};
     for (auto& bar : statusBars_) DestroyStatusBarWindow(*bar);
     statusBars_.clear();
     statusBarIcons_.clear();
@@ -692,19 +867,44 @@ void App::ApplyStatusBarAppearance() {
     settingsTheme::RefreshPalette();
     if (showStatusBarTray_ && !systemTray_) systemTray_ = std::make_unique<SystemTray>(window_);
     if (!showStatusBarTray_) systemTray_.reset();
+    if ((showStatusBarApplication_ || showStatusBarIcon_) && !statusBarApplicationIcons_) {
+        statusBarApplicationIcons_ = std::make_unique<ListIconCache>(window_, statusBarApplicationIconReady);
+    }
+    if (!showStatusBarApplication_ && !showStatusBarIcon_) statusBarApplicationIcons_.reset();
+    if (statusBarNuvioIcon_.path.empty()) {
+        std::wstring path(32768, L'\0');
+        const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (length && length < path.size()) {
+            path.resize(length);
+            statusBarNuvioIcon_.path = std::move(path);
+        }
+    }
     UpdateStatusBarIcons();
     LayoutStatusBars();
     InvalidateStatusBars();
 }
 
 bool App::StatusBarIconEnabled(const SystemTrayIcon& icon) const {
-    return icon.visibleInTaskbar && GetPrivateProfileIntW(L"StatusBarTrayIcons", icon.key.c_str(), 1, configPath_.c_str()) != 0;
+    return icon.active && icon.visibleInTaskbar && icon.image &&
+        GetPrivateProfileIntW(L"StatusBarTrayIcons", icon.key.c_str(), 1, configPath_.c_str()) != 0;
 }
 
 void App::UpdateStatusBarIcons() {
     UpdateTraySettings();
-    auto icons = systemTray_ ? systemTray_->Icons() : std::vector<SystemTrayIcon>{};
-    std::erase_if(icons, [this](const auto& icon) { return !StatusBarIconEnabled(icon); });
+    std::vector<SystemTrayIcon> icons;
+    if (systemTray_) {
+        for (auto& icon : systemTray_->Icons()) {
+            if (!StatusBarIconEnabled(icon)) continue;
+            const auto& id = icon.identifier;
+            const bool duplicate = std::any_of(icons.begin(), icons.end(), [&](const auto& other) {
+                if (icon.toolbar || other.toolbar) return icon.key == other.key;
+                const auto& otherId = other.identifier;
+                if (id.guidItem != GUID_NULL) return id.guidItem == otherId.guidItem;
+                return id.hWnd == otherId.hWnd && id.uID == otherId.uID;
+            });
+            if (!duplicate) icons.push_back(std::move(icon));
+        }
+    }
     const bool same = icons.size() == statusBarIcons_.size() && std::equal(icons.begin(), icons.end(), statusBarIcons_.begin(),
         [](const auto& first, const auto& second) {
             return first.key == second.key && first.tooltip == second.tooltip && first.image == second.image &&
@@ -729,7 +929,8 @@ void App::LayoutStatusBars() {
         const auto pixel = [&](int dip) { return MulDiv(dip, static_cast<int>(GetDpiForWindow(bar->window)), 96); };
         const LONG clockRight = std::max(0L, client.right - pixel(showStatusBarIcon_ ? 60 : 16));
         const LONG trayRight = std::max(0L, clockRight - pixel(86)) - pixel(12);
-        const LONG available = std::max(0L, trayRight - pixel(6));
+        const int actionsWidth = statusBarLeftMargin + statusBarPowerWidth + statusBarActionWidth + 2 * statusBarActionGap;
+        const LONG available = std::max(0L, trayRight - pixel(actionsWidth + (showStatusBarApplication_ ? 144 : 0)));
         count = std::min(count, static_cast<std::size_t>(available / std::max(1, pixel(30))));
     }
     for (auto& bar : statusBars_) LayoutStatusBar(*bar, count);
@@ -771,62 +972,238 @@ void App::LayoutStatusBar(StatusBar& bar, std::size_t iconCount) {
     }
     bar.hovered = -1;
     bar.trayHovered = false;
+    LayoutStatusBarApplication(bar);
+}
+
+void App::LayoutStatusBarApplication(StatusBar& bar) {
+    TOOLINFOW tool{sizeof(tool)};
+    tool.hwnd = bar.window;
+    for (const auto id : {statusBarPowerTool, statusBarApplicationTool, statusBarDesktopTool}) {
+        tool.uId = id;
+        if (bar.tooltip) SendMessageW(bar.tooltip, TTM_DELTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+    }
+    const auto addTool = [&](UINT_PTR id, RECT bounds, const wchar_t* text) {
+        if (!bar.tooltip || IsRectEmpty(&bounds)) return;
+        tool.uId = id;
+        tool.uFlags = TTF_SUBCLASS;
+        tool.rect = bounds;
+        tool.lpszText = const_cast<wchar_t*>(text);
+        SendMessageW(bar.tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+    };
+    bar.applicationBounds = {};
+    bar.titleLeft = 0;
+    bar.applicationHovered = false;
+    bar.powerHovered = false;
+    bar.desktopHovered = false;
+
+    constexpr int titleGap = 14;
+    const auto pixel = [&](int dip) { return MulDiv(dip, static_cast<int>(GetDpiForWindow(bar.window)), 96); };
+    const LONG right = (bar.iconBounds.empty() ? bar.clockBounds.left : bar.iconBounds.front().left) - pixel(8);
+    const LONG actionWidth = pixel(statusBarActionWidth), powerWidth = pixel(statusBarPowerWidth), gap = pixel(statusBarActionGap);
+    const LONG powerLeft = pixel(statusBarLeftMargin), powerRight = powerLeft + powerWidth;
+    const LONG left = powerRight + gap;
+    const LONG height = bar.clockBounds.bottom;
+    const auto& strings = Texts(language_);
+    bar.powerBounds = {powerLeft, 0, std::min(powerRight, right), height};
+    addTool(statusBarPowerTool, bar.powerBounds, strings.statusBarPowerTooltip);
+
+    const LONG available = std::min(right - left - gap - actionWidth, static_cast<LONG>(pixel(388)));
+    const int trailing = statusBarApplication_.windows.size() > 1 ? 24 : 8;
+    LONG desktopLeft = left;
+    if (showStatusBarApplication_ && !statusBarApplicationIcon_.label.empty() &&
+        available >= pixel(statusBarApplicationLabelInset + trailing + 16)) {
+        const int name = std::min(176, static_cast<int>(std::ceil(glass::TextWidth(statusBarApplicationIcon_.label, glass::Font::StatusBar))) + 2);
+        const LONG base = pixel(statusBarApplicationLabelInset + name + trailing);
+        LONG width = std::min(available, base);
+        if (!statusBarWindowTitle_.empty() && available >= base + pixel(titleGap + 48)) {
+            const int title = static_cast<int>(std::ceil(glass::TextWidth(statusBarWindowTitle_, glass::Font::Detail))) + 2;
+            width = std::min(available, base + pixel(titleGap + title));
+            bar.titleLeft = left + pixel(statusBarApplicationLabelInset + name + titleGap);
+        }
+        bar.applicationBounds = {left, 0, left + width, height};
+        desktopLeft = bar.applicationBounds.right + gap;
+        if (!statusBarApplication_.windows.empty()) {
+            bar.applicationTip = statusBarApplicationIcon_.label;
+            if (!statusBarWindowTitle_.empty()) bar.applicationTip += L"\n" + statusBarWindowTitle_;
+            addTool(statusBarApplicationTool, bar.applicationBounds, bar.applicationTip.c_str());
+        }
+    }
+    bar.desktopBounds = {desktopLeft, 0, std::min(desktopLeft + actionWidth, right), height};
+    addTool(statusBarDesktopTool, bar.desktopBounds, strings.statusBarDesktopTooltip);
+}
+
+void App::UpdateStatusBarApplication(const std::vector<AppWindow>& windows) {
+    if (options_.smokeTest || !showStatusBar_ || !showStatusBarApplication_ || menuOpen_) return;
+    const HWND foreground = GetForegroundWindow();
+    DWORD process = 0;
+    GetWindowThreadProcessId(foreground, &process);
+    if (process == GetCurrentProcessId() && foreground != settingsWindow_) return;
+
+    const HWND owner = GetAncestor(foreground, GA_ROOTOWNER);
+    auto active = std::find_if(windows.begin(), windows.end(), [&](const auto& window) { return window.handle == foreground; });
+    if (active == windows.end() && owner != foreground) {
+        active = std::find_if(windows.begin(), windows.end(), [&](const auto& window) { return window.handle == owner; });
+    }
+    DockItem application;
+    HWND selected = nullptr;
+    if (active != windows.end()) {
+        selected = active->handle;
+        const auto contains = [selected](const DockItem& item) {
+            return std::any_of(item.windows.begin(), item.windows.end(), [selected](const auto& window) { return window.handle == selected; });
+        };
+        const auto item = std::find_if(items_.begin(), items_.end(), contains);
+        if (item != items_.end()) application = *item;
+        else {
+            // The foreground app still belongs in the status bar when the Dock is full.
+            auto groups = MergeApplications({}, windows, windows.size());
+            const auto group = std::find_if(groups.begin(), groups.end(), contains);
+            if (group != groups.end()) application = std::move(*group);
+        }
+    } else if (foreground && foreground == settingsWindow_) {
+        selected = foreground;
+        application.entry.label = L"Nuvio";
+        application.windows.push_back({foreground, process, WindowTitle(foreground)});
+    }
+    const bool iconChanged = statusBarApplicationIcon_.label.empty() || application.entry != statusBarApplication_.entry;
+    const bool interactionChanged = std::min(application.windows.size(), std::size_t{2}) !=
+        std::min(statusBarApplication_.windows.size(), std::size_t{2});
+    if (!applicationMetadata_) applicationMetadata_ = std::make_unique<ApplicationMetadata>(window_);
+    if (iconChanged) statusBarApplicationIcon_ = applicationMetadata_->Get(application.entry, language_);
+    statusBarApplication_ = std::move(application);
+    statusBarActiveWindow_ = selected;
+    auto title = showStatusBarWindowTitle_ && selected ? WindowTitle(selected) : std::wstring{};
+    if (title == statusBarApplicationIcon_.label) title.clear();
+    if (!iconChanged && !interactionChanged && title == statusBarWindowTitle_) return;
+    statusBarWindowTitle_ = std::move(title);
+    for (auto& bar : statusBars_) LayoutStatusBarApplication(*bar);
+    InvalidateStatusBars();
+}
+
+void App::UpdateStatusBarWindowTitle() {
+    if (!showStatusBar_ || !showStatusBarApplication_ || !showStatusBarWindowTitle_ || menuOpen_) return;
+    const HWND foreground = GetForegroundWindow();
+    const HWND owner = GetAncestor(foreground, GA_ROOTOWNER);
+    auto active = std::find_if(statusBarApplication_.windows.begin(), statusBarApplication_.windows.end(),
+        [foreground](const auto& window) { return window.handle == foreground; });
+    if (active == statusBarApplication_.windows.end() && owner != foreground) {
+        active = std::find_if(statusBarApplication_.windows.begin(), statusBarApplication_.windows.end(),
+            [owner](const auto& window) { return window.handle == owner; });
+    }
+    if (active == statusBarApplication_.windows.end()) return;
+    statusBarActiveWindow_ = active->handle;
+    auto title = WindowTitle(statusBarActiveWindow_);
+    if (title == statusBarApplicationIcon_.label) title.clear();
+    if (title == statusBarWindowTitle_) return;
+    statusBarWindowTitle_ = std::move(title);
+    for (auto& bar : statusBars_) LayoutStatusBarApplication(*bar);
+    InvalidateStatusBars();
 }
 
 void App::PaintStatusBar(StatusBar& bar, HDC dc, const RECT& client) {
     const UINT dpi = GetDpiForWindow(bar.window);
-    const float scale = static_cast<float>(dpi) / 96.0f;
+    const float scale = static_cast<float>(dpi) / 96;
     const float width = static_cast<float>(client.right) / scale;
     const float height = static_cast<float>(client.bottom) / scale;
-    const auto button = D2D1::RectF(bar.trayBounds.left / scale, 3, bar.trayBounds.right / scale, height - 3);
-    {
-        glass::Canvas canvas(dc, client, dpi);
-        canvas.Clear(settingsTheme::clear);
-        auto appearance = statusBarAppearance_;
-        if (settingsTheme::highContrast) {
-            appearance.material = Material::Solid;
-            appearance.background = GetSysColor(COLOR_WINDOW);
-        }
-        const COLORREF background = appearance.background;
-        const bool dark = GetRValue(background) * 299 + GetGValue(background) * 587 + GetBValue(background) * 114 < 140000;
-        const COLORREF foreground = settingsTheme::highContrast ? GetSysColor(COLOR_WINDOWTEXT) : dark ? settingsTheme::trayMenuText : settingsTheme::text;
-        const float alpha = appearance.material == Material::Solid ? 1.0f : appearance.opacity / 100.0f *
-            (appearance.material == Material::Clear ? 0.7f : 1.0f);
-        canvas.Shelf(D2D1::RectF(0, 0, width, height), appearance);
-        canvas.Line(0, height - 0.5f, width, height - 0.5f,
-            glass::Color(dark ? RGB(255, 255, 255) : RGB(35, 43, 56), alpha * 0.18f));
-        // Layered windows pass through zero-alpha pixels. Preserve each icon's full hit area.
-        if (showStatusBarIcon_) canvas.Fill(D2D1::RectF(button.left, 0, button.right, height), glass::Color(background, 1.0f / 255));
-        if (showStatusBarIcon_ && bar.trayHovered) canvas.Round(button, 8, glass::Color(foreground, 0.12f));
-        for (std::size_t index = 0; index < bar.iconBounds.size(); ++index) {
-            const auto& rectangle = bar.iconBounds[index];
-            const float left = static_cast<float>(rectangle.left) / scale;
-            const float right = static_cast<float>(rectangle.right) / scale;
-            canvas.Fill(D2D1::RectF(left, 0, right, height), glass::Color(background, 1.0f / 255));
-            if (bar.hovered == static_cast<int>(index)) canvas.Round(D2D1::RectF(left + 1, 3, right - 1, height - 3), 6, glass::Color(foreground, 0.12f));
-            canvas.Image(*statusBarIcons_[index].image, D2D1::RectF((left + right) / 2 - 9, height / 2 - 9,
-                (left + right) / 2 + 9, height / 2 + 9));
-        }
-
-        wchar_t timeText[9]{};
-        swprintf_s(timeText, L"%02d:%02d:%02d", statusBarTime_.wHour, statusBarTime_.wMinute, statusBarTime_.wSecond);
-        const auto clock = D2D1::RectF(bar.clockBounds.left / scale, 0, bar.clockBounds.right / scale, height);
-        if (alpha < 0.85f && !settingsTheme::highContrast) {
-            const float offset = 1.0f / scale;
-            const auto shadow = glass::Color(dark ? RGB(0, 0, 0) : RGB(255, 255, 255), 0.75f);
-            canvas.Text(timeText, D2D1::RectF(clock.left, offset, clock.right, height + offset), shadow,
-                glass::Font::Section, DWRITE_TEXT_ALIGNMENT_TRAILING);
-        }
-        canvas.Text(timeText, clock,
-            glass::Color(foreground), glass::Font::Section, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    const float middle = height / 2;
+    auto appearance = statusBarAppearance_;
+    if (settingsTheme::highContrast) {
+        appearance.material = Material::Solid;
+        appearance.background = GetSysColor(COLOR_WINDOW);
     }
-
-    if (showStatusBarIcon_ && trayIcon_) {
-        const int iconSize = MulDiv(18, static_cast<int>(dpi), 96);
-        const int x = (bar.trayBounds.left + bar.trayBounds.right - iconSize) / 2;
-        const int y = (client.bottom - iconSize) / 2;
-        DrawIconEx(dc, x, y, trayIcon_, iconSize, iconSize, 0, nullptr, DI_NORMAL);
+    const float alpha = appearance.material == Material::Solid ? 1.0f : appearance.opacity / 100.0f *
+        (appearance.material == Material::Clear ? 0.7f : 1.0f);
+    const auto now = GetTickCount64();
+    if (alpha < 0.9f && (!bar.backdropSampleAt || now - bar.backdropSampleAt >= 500)) {
+        bar.backdropSampleAt = now;
+        const HDC screen = GetDC(nullptr);
+        if (screen) {
+            const POINT origin{bar.bounds.left, bar.bounds.top};
+            const auto sampleRegion = [&](const RECT& region) {
+                std::vector<COLORREF> colors;
+                if (IsRectEmpty(&region)) return colors;
+                const LONG rowInset = std::max<LONG>(1, MulDiv(2, dpi, 96));
+                const LONG rows[]{rowInset, client.bottom / 2, client.bottom - rowInset - 1};
+                for (int column = 0; column < 5; ++column) {
+                    const LONG x = region.left + (region.right - region.left) * (2 * column + 1) / 10;
+                    for (const LONG y : rows) {
+                        const auto color = bar.surface->BackdropColor(screen, origin, x, y);
+                        if (color) colors.push_back(*color);
+                    }
+                }
+                return colors;
+            };
+            const auto& leftRegion = IsRectEmpty(&bar.applicationBounds) ? bar.powerBounds : bar.applicationBounds;
+            bar.leftBackdrops = sampleRegion(leftRegion);
+            bar.rightBackdrops = sampleRegion(bar.clockBounds);
+            ReleaseDC(nullptr, screen);
+        }
     }
+    const auto tint = ShelfGradient(appearance)[1].color;
+    const auto foreground = [&](const std::vector<COLORREF>& backdrops) {
+        return settingsTheme::highContrast ? GetSysColor(COLOR_WINDOWTEXT) : StatusBarForeground(tint, alpha, backdrops);
+    };
+    const auto leftText = glass::Color(foreground(bar.leftBackdrops));
+    const auto rightText = glass::Color(foreground(bar.rightBackdrops));
+    glass::Canvas canvas(dc, client, dpi);
+    canvas.Clear(settingsTheme::clear);
+    canvas.Shelf(D2D1::RectF(0, 0, width, height), appearance);
+    canvas.Line(0, height - 0.5f, width, height - 0.5f, glass::Alpha(rightText, alpha * 0.18f));
+    const auto paintButton = [&](float left, float right, bool hovered, D2D1_COLOR_F ink) {
+        // Layered windows pass through zero-alpha pixels. Keep the full button clickable.
+        canvas.Fill(D2D1::RectF(left, 0, right, height), glass::Color(appearance.background, 1.0f / 255));
+        if (hovered) canvas.Round(D2D1::RectF(left + 1, 3, right - 1, height - 3), 6, glass::Alpha(ink, 0.10f));
+    };
+    const auto paintAction = [&](const RECT& bounds, UINT resource, bool hovered) {
+        if (IsRectEmpty(&bounds)) return;
+        const float left = bounds.left / scale, right = bounds.right / scale;
+        paintButton(left, right, hovered, leftText);
+        if (right - left >= 18) canvas.SvgIcon(resource, D2D1::Point2F((left + right) / 2 - 8, middle - 8), 16, leftText);
+    };
+    const int iconPixels = MulDiv(18, dpi, 96);
+    const auto iconRect = [&](LONG center) {
+        const LONG x = center - iconPixels / 2, y = (client.bottom - iconPixels) / 2;
+        return D2D1::RectF(x / scale, y / scale, (x + iconPixels) / scale, (y + iconPixels) / scale);
+    };
+    const auto paintAppIcon = [&](const IconSpec& spec, LONG center) {
+        if (!statusBarApplicationIcons_) return;
+        const auto image = statusBarApplicationIcons_->Get(spec, iconPixels);
+        if (image) canvas.Image(*image, iconRect(center));
+    };
+    paintAction(bar.powerBounds, IDR_ICON_STATUS_POWER, bar.powerHovered);
+    if (!IsRectEmpty(&bar.applicationBounds)) {
+        const float left = bar.applicationBounds.left / scale, right = bar.applicationBounds.right / scale;
+        const bool hasMenu = statusBarApplication_.windows.size() > 1;
+        if (!statusBarApplication_.windows.empty()) paintButton(left, right, bar.applicationHovered, leftText);
+        if (hasMenu) {
+            canvas.Line(right - 15, middle - 1, right - 12, middle + 2, leftText);
+            canvas.Line(right - 12, middle + 2, right - 9, middle - 1, leftText);
+        }
+        const bool settingsActive = settingsWindow_ && statusBarActiveWindow_ == settingsWindow_;
+        paintAppIcon(settingsActive ? statusBarNuvioIcon_ : statusBarApplicationIcon_, bar.applicationBounds.left + MulDiv(17, dpi, 96));
+        const float textRight = right - (hasMenu ? 24 : 8);
+        const float titleLeft = bar.titleLeft / scale;
+        canvas.Text(statusBarApplicationIcon_.label,
+            D2D1::RectF(left + statusBarApplicationLabelInset, 0, bar.titleLeft ? titleLeft - 14 : textRight, height), leftText, glass::Font::StatusBar);
+        if (bar.titleLeft) {
+            canvas.Circle(titleLeft - 7, middle, 1, glass::Alpha(leftText, 0.65f));
+            canvas.Text(statusBarWindowTitle_, D2D1::RectF(titleLeft, 0, textRight, height), leftText, glass::Font::Detail);
+        }
+    }
+    paintAction(bar.desktopBounds, IDR_ICON_STATUS_DESKTOP, bar.desktopHovered);
+
+    if (showStatusBarIcon_) {
+        paintButton(bar.trayBounds.left / scale, bar.trayBounds.right / scale, bar.trayHovered, rightText);
+        paintAppIcon(statusBarNuvioIcon_, (bar.trayBounds.left + bar.trayBounds.right) / 2);
+    }
+    for (std::size_t index = 0; index < bar.iconBounds.size(); ++index) {
+        const auto& rectangle = bar.iconBounds[index];
+        paintButton(rectangle.left / scale, rectangle.right / scale, bar.hovered == static_cast<int>(index), rightText);
+        canvas.Image(*statusBarIcons_[index].image, iconRect((rectangle.left + rectangle.right) / 2));
+    }
+    wchar_t timeText[9]{};
+    swprintf_s(timeText, L"%02d:%02d:%02d", statusBarTime_.wHour, statusBarTime_.wMinute, statusBarTime_.wSecond);
+    canvas.Text(timeText, D2D1::RectF(bar.clockBounds.left / scale, 0, bar.clockBounds.right / scale, height),
+        rightText, glass::Font::Section, DWRITE_TEXT_ALIGNMENT_TRAILING);
 }
 
 void App::SetStatusBar(bool enabled) {
@@ -837,6 +1214,7 @@ void App::SetStatusBar(bool enabled) {
     showStatusBar_ = enabled;
     if (enabled) {
         try {
+            RefreshApplications();
             CreateStatusBar();
             ConfigureWindow(SelectedMonitor());
             CommitPanelSettings();
@@ -1337,6 +1715,7 @@ void App::RefreshApplications() {
     items_ = std::move(next);
     const auto previousAttentionItems = attentionItems_;
     UpdateAttentionItems();
+    UpdateStatusBarApplication(windows);
     if (quickSearch_) quickSearch_->UpdateSources(pins_);
     UpdatePinnedSettings();
     if (icons == icons_ && separators == separatorsBefore_) {
@@ -1374,35 +1753,99 @@ void App::RefreshApplications() {
 }
 
 void App::ChooseWindow(const DockItem& item) {
-    std::vector<glass::MenuItem> menu;
-    const auto count = std::min(item.windows.size(), std::size_t{500});
-    const HWND foreground = GetForegroundWindow();
-    for (std::size_t i = 0; i < count; ++i) {
-        menu.push_back({static_cast<UINT>(i + 1), item.windows[i].title, glass::Symbol::Open,
-            false, item.windows[i].handle == foreground});
-    }
     POINT point{};
     GetCursorPos(&point);
+    ChooseWindowAt(item.windows, window_, point);
+}
+
+void App::ChooseWindowAt(std::vector<AppWindow> windows, HWND owner, POINT point) {
+    if (menuOpen_) return;
+    std::erase_if(windows, [](const auto& window) {
+        DWORD process = 0;
+        GetWindowThreadProcessId(window.handle, &process);
+        return !process || process != window.processId || !IsWindowVisible(window.handle);
+    });
+    if (windows.empty()) return;
+    if (windows.size() == 1 && owner != window_) {
+        ActivateAppWindow(windows.front());
+        return;
+    }
+    std::vector<glass::MenuItem> menu;
+    const auto count = std::min(windows.size(), std::size_t{500});
+    const HWND foreground = GetForegroundWindow();
+    const HWND selected = std::any_of(windows.begin(), windows.end(), [foreground](const auto& window) { return window.handle == foreground; }) ?
+        foreground : GetAncestor(foreground, GA_ROOTOWNER);
+    for (std::size_t i = 0; i < count; ++i) {
+        auto title = WindowTitle(windows[i].handle);
+        if (title.empty()) title = windows[i].title;
+        menu.push_back({static_cast<UINT>(i + 1), std::move(title), glass::Symbol::Open,
+            false, windows[i].handle == selected});
+    }
     menuOpen_ = true;
+    struct MenuGuard {
+        bool& open;
+        ~MenuGuard() { open = false; }
+    } guard{menuOpen_};
     KillTimer(window_, hideTimer);
-    SetForegroundWindow(window_);
-    const auto command = static_cast<std::size_t>(glass::TrackMenu(window_, point, std::move(menu)));
-    PostMessageW(window_, WM_NULL, 0, 0);
-    if (command && command <= count) ActivateAppWindow(item.windows[command - 1]);
+    SetForegroundWindow(owner);
+    const auto command = static_cast<std::size_t>(glass::TrackMenu(owner, point, std::move(menu)));
+    PostMessageW(owner, WM_NULL, 0, 0);
+    if (command && command <= count) ActivateAppWindow(windows[command - 1]);
+    else if (owner != window_ && GetForegroundWindow() == owner && IsWindow(foreground)) SetForegroundWindow(foreground);
     menuOpen_ = false;
     MouseLeave();
+}
+
+void App::OpenStatusBarPowerMenu(StatusBar& bar, POINT point) {
+    if (menuOpen_) return;
+    const auto& strings = Texts(language_);
+    const auto item = [](PowerAction action, const wchar_t* label, glass::Symbol symbol = glass::Symbol::None, bool destructive = false) {
+        return glass::MenuItem{static_cast<UINT>(action), label, symbol, false, false, false, destructive};
+    };
+    const HWND owner = bar.window, foreground = GetForegroundWindow();
+    menuOpen_ = true;
+    struct MenuGuard {
+        bool& open;
+        ~MenuGuard() { open = false; }
+    } guard{menuOpen_};
+    SetForegroundWindow(owner);
+    const UINT command = glass::TrackMenu(owner, point, {
+        item(PowerAction::Lock, strings.statusBarPowerLock),
+        item(PowerAction::Sleep, strings.statusBarPowerSleep),
+        item(PowerAction::SignOut, strings.statusBarPowerSignOut),
+        {0, L"", glass::Symbol::None, false, false, true},
+        item(PowerAction::Restart, strings.statusBarPowerRestart, glass::Symbol::Replay),
+        item(PowerAction::ShutDown, strings.statusBarPowerShutDown, glass::Symbol::Quit, true)
+    });
+    PostMessageW(owner, WM_NULL, 0, 0);
+    const auto action = static_cast<PowerAction>(command);
+    const wchar_t* confirmationTitle = nullptr;
+    if (action == PowerAction::SignOut) confirmationTitle = strings.statusBarPowerSignOut;
+    if (action == PowerAction::Restart) confirmationTitle = strings.statusBarPowerRestart;
+    if (action == PowerAction::ShutDown) confirmationTitle = strings.statusBarPowerShutDown;
+    if (command && IsWindow(owner) && (!confirmationTitle || MessageBoxW(owner, strings.statusBarPowerConfirm,
+        confirmationTitle, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES)) {
+        if (!RunPowerAction(action)) MessageBoxW(owner, strings.statusBarPowerError, strings.statusBarPowerTooltip, MB_OK | MB_ICONWARNING);
+    }
+    if (GetForegroundWindow() == owner && IsWindow(foreground)) SetForegroundWindow(foreground);
+    menuOpen_ = false;
+    MouseLeave();
+}
+
+void App::MinimizeAllWindows(HWND owner) {
+    DWORD error = ERROR_SUCCESS;
+    if (ShowDesktop(error)) return;
+    const auto& strings = Texts(language_);
+    const auto text = std::wstring(strings.cannotOpen) + L"\n" + strings.showDesktopAction +
+        L"\n\nWindows error: " + std::to_wstring(error);
+    MessageBoxW(owner, text.c_str(), L"Nuvio", MB_OK | MB_ICONWARNING);
 }
 
 void App::OpenItem(std::size_t index, bool newInstance) {
     if (index >= items_.size()) return;
     const auto entry = items_[index].entry;
     if (IsShowDesktopEntry(entry)) {
-        DWORD error = ERROR_SUCCESS;
-        if (!ShowDesktop(error)) {
-            const auto text = std::wstring(Texts(language_).cannotOpen) + L"\n" + entry.label +
-                L"\n\nWindows error: " + std::to_wstring(error);
-            MessageBoxW(window_, text.c_str(), L"Nuvio", MB_OK | MB_ICONWARNING);
-        }
+        MinimizeAllWindows(window_);
         return;
     }
     RefreshApplications();
@@ -1711,12 +2154,22 @@ LRESULT App::HandleStatusBarMessage(StatusBar& bar, UINT message, WPARAM wparam,
         if (!configuringStatusBars_) LayoutStatusBars();
         return 0;
     }
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_MEASUREITEM:
+        if (glass::MeasureMenu(reinterpret_cast<MEASUREITEMSTRUCT*>(lparam))) return TRUE;
+        break;
+    case WM_DRAWITEM:
+        if (glass::DrawMenu(reinterpret_cast<DRAWITEMSTRUCT*>(lparam))) return TRUE;
+        break;
     case WM_NCHITTEST: {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(bar.window, &point);
         const bool icon = std::any_of(bar.iconBounds.begin(), bar.iconBounds.end(),
             [&](const RECT& rectangle) { return PtInRect(&rectangle, point); });
-        return PtInRect(&bar.trayBounds, point) || icon ? HTCLIENT : HTTRANSPARENT;
+        const bool application = !statusBarApplication_.windows.empty() && PtInRect(&bar.applicationBounds, point);
+        return application || PtInRect(&bar.powerBounds, point) || PtInRect(&bar.desktopBounds, point) ||
+            PtInRect(&bar.trayBounds, point) || icon ? HTCLIENT : HTTRANSPARENT;
     }
     case WM_MOUSEMOVE: {
         const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
@@ -1725,7 +2178,14 @@ LRESULT App::HandleStatusBarMessage(StatusBar& bar, UINT message, WPARAM wparam,
             if (PtInRect(&bar.iconBounds[index], point)) hovered = static_cast<int>(index);
         }
         const bool own = PtInRect(&bar.trayBounds, point) != FALSE;
-        if (bar.trayHovered != own || bar.hovered != hovered) {
+        const bool application = !statusBarApplication_.windows.empty() && PtInRect(&bar.applicationBounds, point);
+        const bool power = PtInRect(&bar.powerBounds, point) != FALSE;
+        const bool desktop = PtInRect(&bar.desktopBounds, point) != FALSE;
+        if (bar.applicationHovered != application || bar.trayHovered != own || bar.hovered != hovered ||
+            bar.powerHovered != power || bar.desktopHovered != desktop) {
+            bar.powerHovered = power;
+            bar.desktopHovered = desktop;
+            bar.applicationHovered = application;
             bar.trayHovered = own;
             bar.hovered = hovered;
             TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, bar.window, 0};
@@ -1735,12 +2195,31 @@ LRESULT App::HandleStatusBarMessage(StatusBar& bar, UINT message, WPARAM wparam,
         return 0;
     }
     case WM_MOUSELEAVE:
+        bar.powerHovered = false;
+        bar.desktopHovered = false;
+        bar.applicationHovered = false;
         bar.trayHovered = false;
         bar.hovered = -1;
         InvalidateRect(bar.window, nullptr, FALSE);
         return 0;
     case WM_LBUTTONUP: {
         const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        if (PtInRect(&bar.powerBounds, point)) {
+            POINT anchor{bar.powerBounds.left, bar.powerBounds.bottom};
+            ClientToScreen(bar.window, &anchor);
+            OpenStatusBarPowerMenu(bar, anchor);
+            return 0;
+        }
+        if (PtInRect(&bar.desktopBounds, point)) {
+            MinimizeAllWindows(bar.window);
+            return 0;
+        }
+        if (!statusBarApplication_.windows.empty() && PtInRect(&bar.applicationBounds, point)) {
+            POINT anchor{bar.applicationBounds.left, bar.applicationBounds.bottom};
+            ClientToScreen(bar.window, &anchor);
+            ChooseWindowAt(statusBarApplication_.windows, bar.window, anchor);
+            return 0;
+        }
         for (std::size_t index = 0; index < bar.iconBounds.size(); ++index) {
             if (systemTray_ && PtInRect(&bar.iconBounds[index], point)) {
                 systemTray_->Activate(statusBarIcons_[index], false);
@@ -1787,6 +2266,24 @@ LRESULT App::HandleStatusBarMessage(StatusBar& bar, UINT message, WPARAM wparam,
 }
 
 LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == statusBarMetadataReady) {
+        if (!applicationMetadata_ || !showStatusBarApplication_) return 0;
+        const auto icon = applicationMetadata_->Get(statusBarApplication_.entry, language_);
+        if (icon == statusBarApplicationIcon_) return 0;
+        statusBarApplicationIcon_ = icon;
+        statusBarWindowTitle_ = showStatusBarWindowTitle_ && statusBarActiveWindow_ ? WindowTitle(statusBarActiveWindow_) : std::wstring{};
+        if (statusBarWindowTitle_ == icon.label) statusBarWindowTitle_.clear();
+        for (auto& bar : statusBars_) LayoutStatusBarApplication(*bar);
+        InvalidateStatusBars();
+        return 0;
+    }
+    if (message == statusBarApplicationIconReady) {
+        if (statusBarApplicationIcons_) {
+            statusBarApplicationIcons_->AcknowledgeNotifications();
+            InvalidateStatusBars();
+        }
+        return 0;
+    }
     if (message == systemTrayChangedMessage) {
         if (systemTray_ && !shuttingDown_) UpdateStatusBarIcons();
         return 0;
@@ -1989,6 +2486,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     case applicationChanged: {
         const bool refreshNeeded = windowEvents_.Acknowledge();
         UpdateFullscreen();
+        UpdateStatusBarWindowTitle();
         if (!refreshNeeded) return 0;
         if (!refreshPending_) {
             refreshPending_ = true;

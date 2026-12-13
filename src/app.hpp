@@ -23,6 +23,25 @@
 
 namespace dock {
 inline constexpr UINT activateSettingsMessage = WM_APP + 44;
+inline constexpr std::array<COLORREF, 5> statusBarBackgroundPresets{
+    RGB(220, 226, 236), RGB(104, 112, 126), RGB(43, 49, 60), RGB(56, 116, 170), RGB(154, 104, 132)
+};
+
+inline constexpr COLORREF NearestStatusBarBackground(COLORREF color) {
+    COLORREF nearest = statusBarBackgroundPresets.front();
+    unsigned int nearestDistance = static_cast<unsigned int>(-1);
+    for (const auto preset : statusBarBackgroundPresets) {
+        const int red = static_cast<int>(GetRValue(color)) - GetRValue(preset);
+        const int green = static_cast<int>(GetGValue(color)) - GetGValue(preset);
+        const int blue = static_cast<int>(GetBValue(color)) - GetBValue(preset);
+        const auto distance = static_cast<unsigned int>(3 * red * red + 4 * green * green + 2 * blue * blue);
+        if (distance < nearestDistance) {
+            nearestDistance = distance;
+            nearest = preset;
+        }
+    }
+    return nearest;
+}
 
 struct Options {
     bool smokeTest = false;
@@ -48,12 +67,17 @@ private:
         HMONITOR monitor = nullptr;
         HWND window = nullptr, tooltip = nullptr;
         APPBARDATA appBar{};
-        RECT bounds{}, trayBounds{}, clockBounds{};
+        RECT bounds{}, powerBounds{}, desktopBounds{}, trayBounds{}, clockBounds{}, applicationBounds{};
+        LONG titleLeft = 0;
         std::unique_ptr<glass::Session> glass;
         std::unique_ptr<glass::LayeredSurface> surface;
         std::vector<RECT> iconBounds;
+        std::wstring applicationTip;
+        std::vector<COLORREF> leftBackdrops, rightBackdrops;
+        ULONGLONG backdropSampleAt = 0;
         int hovered = -1;
-        bool registered = false, trayHovered = false, fullscreen = false;
+        bool registered = false, powerHovered = false, desktopHovered = false;
+        bool trayHovered = false, applicationHovered = false, fullscreen = false;
     };
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK StatusBarWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
@@ -77,6 +101,11 @@ private:
     bool StatusBarIconEnabled(const SystemTrayIcon& icon) const;
     void LayoutStatusBars();
     void LayoutStatusBar(StatusBar& bar, std::size_t iconCount);
+    void LayoutStatusBarApplication(StatusBar& bar);
+    void UpdateStatusBarApplication(const std::vector<AppWindow>& windows);
+    void UpdateStatusBarWindowTitle();
+    void OpenStatusBarPowerMenu(StatusBar& bar, POINT point);
+    void MinimizeAllWindows(HWND owner);
     void RecoverTaskbarOverride();
     void SetTaskbarAutoHide(bool enabled);
     void RestoreTaskbarState() noexcept;
@@ -151,6 +180,7 @@ private:
     void ChangePin(const LaunchEntry& entry, bool pin);
     void UpdateSystemPins();
     void ChooseWindow(const DockItem& item);
+    void ChooseWindowAt(std::vector<AppWindow> windows, HWND owner, POINT point);
     void ApplyAppearance();
     void BeginDrag(float x, float y);
     void UpdateDrag(float x, float y);
@@ -230,9 +260,19 @@ private:
     SYSTEMTIME statusBarTime_{};
     std::unique_ptr<SystemTray> systemTray_;
     std::vector<SystemTrayIcon> statusBarIcons_;
+    std::unique_ptr<ListIconCache> statusBarApplicationIcons_;
+    class ApplicationMetadata;
+    std::unique_ptr<ApplicationMetadata> applicationMetadata_;
+    IconSpec statusBarNuvioIcon_{L"Nuvio"};
+    DockItem statusBarApplication_;
+    IconSpec statusBarApplicationIcon_;
+    HWND statusBarActiveWindow_ = nullptr;
+    std::wstring statusBarWindowTitle_;
     DockAppearance statusBarAppearance_{};
     bool showStatusBarTray_ = true;
     bool showStatusBarIcon_ = true;
+    bool showStatusBarApplication_ = true;
+    bool showStatusBarWindowTitle_ = false;
     std::vector<std::pair<std::wstring, std::wstring>> monitors_;
     std::optional<LaunchEntry> dragEntry_;
     std::vector<LaunchEntry> dragOriginalPins_;

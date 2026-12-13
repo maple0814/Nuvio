@@ -4,9 +4,16 @@
 | --- | --- | --- |
 | WhiteSur icons | [vinceliuice and contributors](https://github.com/vinceliuice/WhiteSur-icon-theme) | GPL-3.0, see `LICENSE` |
 | Fluent Emoji Flat desktop icon | [Microsoft, via Iconify](https://icon-sets.iconify.design/fluent-emoji-flat/desktop-computer/) | MIT, see `assets/icons/fluent-emoji-flat/LICENSE.txt` (`LICENSE.txt` in the installation) |
+| Lucide power and monitor icons | [Lucide, via Iconify](https://icon-sets.iconify.design/lucide/) | ISC |
 | Velopack 1.2.161 | [Caelan Sayler and Velopack Ltd.](https://github.com/velopack/velopack/tree/1.2.161) | MIT, reproduced below |
 
 The Nuvio source tree contains the original SVGs, attribution, and icon generation scripts under `assets/icons` and `scripts`.
+
+Lucide icons are ISC-licensed. Copyright 2022 Lucide Contributors.
+
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ## Velopack
 

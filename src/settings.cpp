@@ -54,10 +54,11 @@ enum ControlId {
     dockWakeHotkeyLabel = 378, dockWakeHotkeyValue, dockWakeHotkeyChange, dockWakeDoubleTap, dockWakeStatus,
     quickDoubleTap, clipboardDoubleTap, dockWakeSectionLabel, launchAtStartupCheck,
     statusMaterialLabel = 388, statusMaterialSolid, statusMaterialFrosted, statusMaterialClear,
-    statusColorLabel, statusColorCombo, statusCustomColor, statusOpacityLabel, statusOpacityTrack,
+    statusColorLabel, statusColorCombo, statusOpacityLabel = 395, statusOpacityTrack,
     statusOpacityValue, statusTrayCheck, statusTrayHint,
     statusTraySection, statusTrayWindows, statusTrayEmpty,
     showStatusBarIconCheck,
+    showStatusBarApplicationCheck, showStatusBarWindowTitleCheck,
     statusTrayIconFirst = 1000
 };
 // Keep existing page/control IDs stable. Page 2 contains the top status bar.
@@ -71,8 +72,8 @@ constexpr NavigationGroup navigationGroups[]{
 struct SettingsBand { int top, bottom; };
 constexpr SettingsBand dockControls{78, 229}, dockSystem{267, 440};
 constexpr SettingsBand appearanceSurface{78, 194}, appearanceMetrics{234, 344}, appearanceLanguage{360, 416};
-constexpr SettingsBand statusVisibility{78, 228}, statusSurface{268, 450};
-constexpr int statusTrayTop = 502, statusTrayRowHeight = 56, maxStatusTrayIcons = 2048;
+constexpr SettingsBand statusVisibility{78, 328}, statusSurface{368, 512};
+constexpr int statusTrayTop = 568, statusTrayRowHeight = 56, maxStatusTrayIcons = 2048;
 SettingsBand StatusTrayBand(std::size_t count) {
     return {statusTrayTop, statusTrayTop + 16 + static_cast<int>(std::max(std::size_t{1}, count)) * statusTrayRowHeight};
 }
@@ -97,10 +98,6 @@ SectionLabels DetailSections(int page, Language language) {
     default: return {};
     }
 }
-constexpr COLORREF backgroundPresets[] = {
-    RGB(220, 226, 236), RGB(104, 112, 126), RGB(43, 49, 60), RGB(56, 116, 170), RGB(154, 104, 132)
-};
-
 int Pixel(HWND window, int dip) {
     return MulDiv(dip, static_cast<int>(GetDpiForWindow(window)), 96);
 }
@@ -674,14 +671,16 @@ void App::CreateSettingsPageControls(HWND window) {
     case 2: {
         create(L"BUTTON", strings.showStatusBarLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showStatusBarCheck);
         create(L"BUTTON", strings.showStatusBarIconLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showStatusBarIconCheck);
+        create(L"BUTTON", strings.showStatusBarApplicationLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showStatusBarApplicationCheck);
+        create(L"BUTTON", strings.showStatusBarWindowTitleLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showStatusBarWindowTitleCheck);
         create(L"BUTTON", strings.statusBarTrayLabel, WS_TABSTOP | BS_AUTOCHECKBOX, statusTrayCheck);
         create(L"STATIC", strings.statusBarTrayHint, SS_LEFT, statusTrayHint);
         create(L"STATIC", strings.statusBarMaterialLabel, SS_LEFT, statusMaterialLabel);
         for (int i = 0; i < 3; ++i) create(L"BUTTON", strings.materialNames[i], WS_TABSTOP | BS_OWNERDRAW, statusMaterialSolid + i);
         create(L"STATIC", strings.colorLabel, SS_LEFT, statusColorLabel);
         const HWND combo = create(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, statusColorCombo);
-        for (const auto* name : strings.presetNames) SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
-        create(L"BUTTON", strings.customColorLabel, WS_TABSTOP | BS_OWNERDRAW, statusCustomColor);
+        for (std::size_t index = 0; index < statusBarBackgroundPresets.size(); ++index)
+            SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(strings.presetNames[index]));
         create(L"STATIC", strings.statusBarOpacityLabel, SS_LEFT, statusOpacityLabel);
         create(L"STATIC", L"", SS_RIGHT, statusOpacityValue);
         addTrackbar(statusOpacityTrack, strings.statusBarOpacityLabel, 0, 100);
@@ -933,18 +932,18 @@ void App::LayoutSettings(HWND window) {
     }
     case 2: {
         heading(firstSectionLabel, statusVisibility);
-        switchRow(showStatusBarCheck, statusVisibility.top + 8);
-        switchRow(showStatusBarIconCheck, statusVisibility.top + 44);
-        switchRow(statusTrayCheck, statusVisibility.top + 80);
-        place(statusTrayHint, contentLeft, statusVisibility.top + 113, contentWidth, 32);
+        switchRow(showStatusBarCheck, statusVisibility.top + 6);
+        switchRow(showStatusBarIconCheck, statusVisibility.top + 48);
+        switchRow(showStatusBarApplicationCheck, statusVisibility.top + 90);
+        switchRow(showStatusBarWindowTitleCheck, statusVisibility.top + 132);
+        switchRow(statusTrayCheck, statusVisibility.top + 174);
+        place(statusTrayHint, contentLeft, statusVisibility.top + 206, contentWidth, 36);
         heading(secondSectionLabel, statusSurface);
-        place(statusMaterialLabel, contentLeft, statusSurface.top + 10, contentWidth - controlWidth - 8, rowHeight);
-        choices(statusMaterialSolid, 3, statusSurface.top + 10);
-        place(statusColorLabel, contentLeft, statusSurface.top + 51, contentWidth, 22);
-        const int presetWidth = std::min(contentWidth / 2, contentWidth - 204);
-        place(statusColorCombo, contentLeft, statusSurface.top + 78, presetWidth, 176);
-        place(statusCustomColor, contentLeft + presetWidth + 8, statusSurface.top + 76, contentWidth - presetWidth - 8, rowHeight);
-        sliderRow(statusOpacityLabel, statusOpacityTrack, statusOpacityValue, statusSurface.top + 130);
+        place(statusMaterialLabel, contentLeft, statusSurface.top + 9, contentWidth - controlWidth - 8, rowHeight);
+        choices(statusMaterialSolid, 3, statusSurface.top + 9);
+        place(statusColorLabel, contentLeft, statusSurface.top + 57, contentWidth - controlWidth - 8, rowHeight);
+        place(statusColorCombo, controlLeft, statusSurface.top + 59, controlWidth, 176);
+        sliderRow(statusOpacityLabel, statusOpacityTrack, statusOpacityValue, statusSurface.top + 105);
         place(statusTraySection, pageLeft, statusTrayTop - 32, pageWidth - 212, 24);
         place(statusTrayWindows, pageRight - 204, statusTrayTop - 36, 204, rowHeight);
         place(statusTrayEmpty, contentLeft, statusTrayTop + 8, contentWidth, statusTrayRowHeight);
@@ -1157,8 +1156,8 @@ void App::PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect
         drawGroup(appearanceLanguage);
         break;
     case 2:
-        drawGroup(statusVisibility, {40, 76});
-        drawGroup(statusSurface, {47, 119});
+        drawGroup(statusVisibility, {42, 84, 126, 168});
+        drawGroup(statusSurface, {48, 96});
         drawGroup(StatusTrayBand(settingsTrayIcons_.size()));
         break;
     case 4:
@@ -1216,6 +1215,7 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
     const bool slider = id == sizeTrack || id == opacityTrack || id == borderOpacityTrack || id == radiusTrack || id == quickWidthTrack || id == statusOpacityTrack;
     const bool toggle = id == autoHideCheck || id == hideTaskbarCheck ||
         id == showSettingsCheck || id == showDesktopCheck || id == showDockClockCheck || id == showStatusBarCheck || id == fullscreenCheck ||
+        id == showStatusBarApplicationCheck || id == showStatusBarWindowTitleCheck ||
         id == showTrayIconCheck || id == showStatusBarIconCheck || id == statusTrayCheck || id == launchAtStartupCheck || id == followMouseMonitorCheck || id == quickEnable || id == clipboardEnable ||
         id == dockWakeDoubleTap || id == quickDoubleTap || id == clipboardDoubleTap || IsStatusTrayRow(id);
     const bool checked = toggle && SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -1309,7 +1309,8 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
             if (index >= settingsTrayIcons_.size()) return;
             const auto& icon = settingsTrayIcons_[index];
             const auto& strings = Texts(language_);
-            const auto detail = !icon.visibleInTaskbar ? strings.statusBarTrayFolded :
+            const auto detail = disabled ? strings.statusBarTrayDisabled : !icon.active ? strings.statusBarTrayNotRunning :
+                !icon.visibleInTaskbar ? strings.statusBarTrayFolded :
                 checked ? strings.statusBarTrayShown : strings.statusBarTrayHidden;
             if (icon.image) canvas.Image(*icon.image, D2D1::RectF(0, height / 2 - 11, 22, height / 2 + 11));
             canvas.Text(label, D2D1::RectF(36, 4, left - 12, 27), text, glass::Font::Emphasis);
@@ -1395,9 +1396,9 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
         canvas.Rim(bounds, radius, primary ? accent : border);
         const auto labelColor = primary || (pressed && settingsTheme::highContrast) ? knob : text;
         auto labelBounds = bounds;
-        if (id == customColorButton || id == statusCustomColor) {
+        if (id == customColorButton) {
             const auto swatch = D2D1::RectF(11, height / 2 - 7, 25, height / 2 + 7);
-            canvas.Round(swatch, 4, glass::Color(id == statusCustomColor ? statusBarAppearance_.background : appearance_.background));
+            canvas.Round(swatch, 4, glass::Color(appearance_.background));
             canvas.Rim(swatch, 4, border);
             labelBounds.left = 31;
         }
@@ -1426,10 +1427,11 @@ void App::UpdateTraySettings() {
             return true;
         });
     }
-    settingsTrayIcons_ = std::move(icons);
+    auto previousIcons = std::exchange(settingsTrayIcons_, std::move(icons));
     const auto& strings = Texts(language_);
+    const bool canConfigure = showStatusBar_ && showStatusBarTray_;
     const HWND empty = Control(settingsWindow_, statusTrayEmpty);
-    SetWindowTextW(empty, showStatusBar_ && showStatusBarTray_ ? strings.statusBarTrayEmpty : strings.statusBarTrayDisabled);
+    SetWindowTextW(empty, canConfigure ? strings.statusBarTrayEmpty : strings.statusBarTrayDisabled);
     ShowWindow(empty, settingsTrayIcons_.empty() ? SW_SHOW : SW_HIDE);
     for (std::size_t index = 0; index < settingsTrayIcons_.size(); ++index) {
         const auto& icon = settingsTrayIcons_[index];
@@ -1442,10 +1444,18 @@ void App::UpdateTraySettings() {
             settingsPageControls_.push_back(control);
             StyleSettingsControl(control, L"BUTTON", BS_AUTOCHECKBOX);
             SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(settingsFont_), TRUE);
-        } else SetWindowTextW(control, icon.name.c_str());
-        SendMessageW(control, BM_SETCHECK, StatusBarIconEnabled(icon) ? BST_CHECKED : BST_UNCHECKED, 0);
-        EnableWindow(control, showStatusBar_ && showStatusBarTray_ && icon.visibleInTaskbar);
-        InvalidateRect(control, nullptr, FALSE);
+        } else {
+            const auto& previous = previousIcons[index];
+            if (icon.name != previous.name) SetWindowTextW(control, icon.name.c_str());
+            if (icon.name != previous.name || icon.active != previous.active ||
+                icon.visibleInTaskbar != previous.visibleInTaskbar || icon.image != previous.image) {
+                InvalidateRect(control, nullptr, FALSE);
+            }
+        }
+        const LRESULT selected = GetPrivateProfileIntW(L"StatusBarTrayIcons", icon.key.c_str(), 1, configPath_.c_str()) ?
+            BST_CHECKED : BST_UNCHECKED;
+        if (SendMessageW(control, BM_GETCHECK, 0, 0) != selected) SendMessageW(control, BM_SETCHECK, selected, 0);
+        if ((IsWindowEnabled(control) != FALSE) != canConfigure) EnableWindow(control, canConfigure);
         if (icon.key == focusedKey && IsWindowEnabled(control)) SetFocus(control);
     }
     if (rebuild) {
@@ -1506,20 +1516,26 @@ void App::UpdateSettingsControls() {
     if (const HWND control = Control(settingsWindow_, showStatusBarIconCheck)) {
         SendMessageW(control, BM_SETCHECK, showStatusBarIcon_ ? BST_CHECKED : BST_UNCHECKED, 0);
     }
+    if (const HWND control = Control(settingsWindow_, showStatusBarApplicationCheck)) {
+        SendMessageW(control, BM_SETCHECK, showStatusBarApplication_ ? BST_CHECKED : BST_UNCHECKED, 0);
+        EnableWindow(control, showStatusBar_);
+    }
+    if (const HWND control = Control(settingsWindow_, showStatusBarWindowTitleCheck)) {
+        SendMessageW(control, BM_SETCHECK, showStatusBarWindowTitle_ ? BST_CHECKED : BST_UNCHECKED, 0);
+        EnableWindow(control, showStatusBar_ && showStatusBarApplication_);
+    }
     if (const HWND control = Control(settingsWindow_, statusOpacityTrack)) {
         SendMessageW(control, TBM_SETPOS, TRUE, static_cast<LPARAM>(std::lround(statusBarAppearance_.opacity)));
     }
     const auto statusOpacity = std::to_wstring(static_cast<int>(std::lround(statusBarAppearance_.opacity))) + L"%";
     if (const HWND control = Control(settingsWindow_, statusOpacityValue)) SetWindowTextW(control, statusOpacity.c_str());
-    int statusPreset = static_cast<int>(std::size(backgroundPresets));
-    for (std::size_t i = 0; i < std::size(backgroundPresets); ++i) {
-        if (statusBarAppearance_.background == backgroundPresets[i]) statusPreset = static_cast<int>(i);
+    int statusPreset = static_cast<int>(statusBarBackgroundPresets.size());
+    for (std::size_t i = 0; i < statusBarBackgroundPresets.size(); ++i) {
+        if (statusBarAppearance_.background == statusBarBackgroundPresets[i]) statusPreset = static_cast<int>(i);
     }
     if (const HWND control = Control(settingsWindow_, statusColorCombo)) SendMessageW(control, CB_SETCURSEL, statusPreset, 0);
-    const auto statusColor = std::wstring(Texts(language_).customColorLabel) + L"   " + HexColor(statusBarAppearance_.background);
-    if (const HWND control = Control(settingsWindow_, statusCustomColor)) SetWindowTextW(control, statusColor.c_str());
     for (int id : {showStatusBarIconCheck, statusTrayCheck, statusTrayHint, statusMaterialLabel, statusMaterialSolid, statusMaterialFrosted, statusMaterialClear,
-        statusColorLabel, statusColorCombo, statusCustomColor, statusOpacityLabel, statusOpacityTrack, statusOpacityValue}) {
+        statusColorLabel, statusColorCombo, statusOpacityLabel, statusOpacityTrack, statusOpacityValue}) {
         if (const HWND control = Control(settingsWindow_, id)) {
             EnableWindow(control, showStatusBar_ && (id != statusOpacityTrack || statusBarAppearance_.material != Material::Solid));
             InvalidateRect(control, nullptr, FALSE);
@@ -1534,9 +1550,9 @@ void App::UpdateSettingsControls() {
     if (const HWND control = Control(settingsWindow_, launchAtStartupCheck)) {
         SendMessageW(control, BM_SETCHECK, LaunchAtStartupEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
     }
-    int index = static_cast<int>(std::size(backgroundPresets));
-    for (std::size_t i = 0; i < std::size(backgroundPresets); ++i) {
-        if (appearance_.background == backgroundPresets[i]) index = static_cast<int>(i);
+    int index = static_cast<int>(statusBarBackgroundPresets.size());
+    for (std::size_t i = 0; i < statusBarBackgroundPresets.size(); ++i) {
+        if (appearance_.background == statusBarBackgroundPresets[i]) index = static_cast<int>(i);
     }
     if (const HWND control = Control(settingsWindow_, colorCombo)) SendMessageW(control, CB_SETCURSEL, index, 0);
     const auto colorLabelText = std::wstring(Texts(language_).customColorLabel) + L"   " + HexColor(appearance_.background);
@@ -1886,6 +1902,8 @@ void App::UpdateSettingsLanguage() {
     set(showStatusBarCheck, strings.showStatusBarLabel);
     set(statusTrayCheck, strings.statusBarTrayLabel);
     set(showStatusBarIconCheck, strings.showStatusBarIconLabel);
+    set(showStatusBarApplicationCheck, strings.showStatusBarApplicationLabel);
+    set(showStatusBarWindowTitleCheck, strings.showStatusBarWindowTitleLabel);
     set(statusTrayHint, strings.statusBarTrayHint);
     set(statusTraySection, strings.statusBarTraySection);
     set(statusTrayWindows, strings.statusBarTrayWindows);
@@ -1927,7 +1945,8 @@ void App::UpdateSettingsLanguage() {
     }
     if (const HWND statusColors = Control(settingsWindow_, statusColorCombo)) {
         SendMessageW(statusColors, CB_RESETCONTENT, 0, 0);
-        for (const auto* name : strings.presetNames) SendMessageW(statusColors, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+        for (std::size_t index = 0; index < statusBarBackgroundPresets.size(); ++index)
+            SendMessageW(statusColors, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(strings.presetNames[index]));
     }
     UpdateSettingsControls();
     UpdateSettingsPage();
@@ -2274,10 +2293,10 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             auto& background = id == statusColorCombo ? statusBarAppearance_.background : appearance_.background;
             const int index = static_cast<int>(SendMessageW(Control(window, id), CB_GETCURSEL, 0, 0));
             bool changed = false;
-            if (index >= 0 && index < static_cast<int>(std::size(backgroundPresets))) {
-                background = backgroundPresets[index];
+            if (index >= 0 && index < static_cast<int>(statusBarBackgroundPresets.size())) {
+                background = statusBarBackgroundPresets[index];
                 changed = true;
-            } else if (index == static_cast<int>(std::size(backgroundPresets))) {
+            } else if (id == colorCombo && index == static_cast<int>(statusBarBackgroundPresets.size())) {
                 changed = ChooseBackgroundColor(background);
             }
             UpdateSettingsControls();
@@ -2310,12 +2329,21 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             UpdateStatusBarIcons();
             return 0;
         }
-        if (id == showStatusBarIconCheck || id == statusTrayCheck || (id >= statusMaterialSolid && id <= statusMaterialClear) || id == statusCustomColor) {
+        if (id == showStatusBarApplicationCheck || id == showStatusBarWindowTitleCheck) {
+            auto& option = id == showStatusBarApplicationCheck ? showStatusBarApplication_ : showStatusBarWindowTitle_;
+            const bool previous = option;
+            option = SendMessageW(Control(window, id), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            try { CommitPanelSettings(); }
+            catch (...) { option = previous; UpdateSettingsControls(); throw; }
+            RefreshApplications();
+            ApplyStatusBarAppearance();
+            UpdateSettingsControls();
+            return 0;
+        }
+        if (id == showStatusBarIconCheck || id == statusTrayCheck || (id >= statusMaterialSolid && id <= statusMaterialClear)) {
             if (id == statusTrayCheck) showStatusBarTray_ = SendMessageW(Control(window, id), BM_GETCHECK, 0, 0) == BST_CHECKED;
             else if (id == showStatusBarIconCheck) showStatusBarIcon_ = SendMessageW(Control(window, id), BM_GETCHECK, 0, 0) == BST_CHECKED;
-            else if (id == statusCustomColor) {
-                if (!ChooseBackgroundColor(statusBarAppearance_.background)) return 0;
-            } else statusBarAppearance_.material = static_cast<Material>(id - statusMaterialSolid);
+            else statusBarAppearance_.material = static_cast<Material>(id - statusMaterialSolid);
             settingsDirty_ = true;
             ApplyStatusBarAppearance();
             UpdateSettingsControls();
@@ -2418,6 +2446,7 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             language_ = id == languageChinese ? Language::Chinese : Language::English;
             settingsDirty_ = true;
             UpdateSettingsLanguage();
+            statusBarApplicationIcon_ = {};
             RefreshApplications();
             if (showDockClock_) Render();
             CommitPanelSettings();

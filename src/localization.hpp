@@ -20,12 +20,26 @@ struct UiStrings {
     const wchar_t* showDockClockLabel;
     const wchar_t* showStatusBarLabel;
     const wchar_t* showStatusBarIconLabel;
+    const wchar_t* showStatusBarApplicationLabel;
+    const wchar_t* showStatusBarWindowTitleLabel;
+    const wchar_t* statusBarDesktopLabel;
+    const wchar_t* statusBarExplorerLabel;
+    const wchar_t* statusBarPowerTooltip;
+    const wchar_t* statusBarDesktopTooltip;
+    const wchar_t* statusBarPowerLock;
+    const wchar_t* statusBarPowerSleep;
+    const wchar_t* statusBarPowerSignOut;
+    const wchar_t* statusBarPowerRestart;
+    const wchar_t* statusBarPowerShutDown;
+    const wchar_t* statusBarPowerConfirm;
+    const wchar_t* statusBarPowerError;
     const wchar_t* statusBarTrayLabel;
     const wchar_t* statusBarTrayHint;
     const wchar_t* statusBarTraySection;
     const wchar_t* statusBarTrayWindows;
     const wchar_t* statusBarTrayEmpty;
     const wchar_t* statusBarTrayDisabled;
+    const wchar_t* statusBarTrayNotRunning;
     const wchar_t* statusBarTrayFolded;
     const wchar_t* statusBarTrayShown;
     const wchar_t* statusBarTrayHidden;
@@ -131,9 +145,12 @@ inline const UiStrings& Texts(Language language) {
         L"System items", L"Show Settings", L"Show Desktop",
         L"Show Dock clock", L"Show top status bar",
         L"Show Nuvio icon",
-        L"Show Windows tray icons", L"Follows Windows tray visibility. Choose which icons appear in the top bar below.",
-        L"Tray icons", L"Windows tray settings", L"No active tray icons found.",
-        L"Enable the status bar and tray icons to choose individual icons.",
+        L"Show current app", L"Show window title", L"Desktop", L"File Explorer",
+        L"Power options", L"Show desktop and minimize all windows", L"Lock", L"Sleep", L"Sign out", L"Restart", L"Shut down",
+        L"Save your work before continuing. Continue?", L"This action could not be started.",
+        L"Show tray icons in Nuvio", L"Choose icons for Nuvio's top bar, including apps Windows recorded before they exited.",
+        L"Tray icons", L"Windows taskbar settings", L"No tray apps have been recorded by Windows.",
+        L"Enable the status bar and tray icons to choose individual apps.", L"Tray icon inactive. Your choice is saved.",
         L"Hidden by Windows", L"Shown in top bar", L"Hidden in top bar",
         L"Status bar material", L"Background opacity", L"Clock position", {L"Left", L"Right"},
         L"Weekday format", {L"Mon", L"Monday"},
@@ -206,9 +223,12 @@ inline const UiStrings& Texts(Language language) {
         L"系统入口", L"显示系统设置", L"显示回到桌面",
         L"显示 Dock 时钟", L"显示顶部状态栏",
         L"显示 Nuvio 图标",
-        L"显示 Windows 托盘图标", L"跟随 Windows 的托盘显示设置，可在下方选择顶部栏显示的图标。",
-        L"托盘图标", L"Windows 托盘设置", L"当前没有活动的托盘图标。",
-        L"开启顶部状态栏和托盘图标后，可选择各个图标。",
+        L"显示当前应用", L"显示窗口标题", L"桌面", L"文件资源管理器",
+        L"电源选项", L"显示桌面并最小化所有窗口", L"锁定", L"睡眠", L"注销", L"重启", L"关机",
+        L"请先保存正在处理的工作。是否继续？", L"无法启动此操作。",
+        L"在 Nuvio 中显示托盘图标", L"为 Nuvio 顶栏选择托盘图标。Windows 已记录的应用退出后仍可设置。",
+        L"托盘图标", L"Windows 任务栏设置", L"Windows 尚未记录托盘程序。",
+        L"开启顶部状态栏和托盘图标后，可选择要显示的程序。", L"托盘图标当前未运行，仍可保存选择。",
         L"Windows 已折叠", L"在顶部栏显示", L"已在顶部栏隐藏",
         L"状态栏材质", L"背景不透明度", L"时钟位置", {L"左侧", L"右侧"},
         L"星期格式", {L"周一", L"星期一"},

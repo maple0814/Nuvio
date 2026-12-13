@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,7 +21,7 @@ public:
     Session& operator=(const Session&) = delete;
 };
 
-enum class Font { Body, Small, Title, Emphasis, Compact, Heading, Section, Detail, Result, Count };
+enum class Font { Body, Small, Title, Emphasis, Compact, Heading, Section, Detail, Result, StatusBar, Count };
 class LayeredSurface {
 public:
     explicit LayeredSurface(SIZE size);
@@ -29,12 +30,15 @@ public:
     LayeredSurface& operator=(const LayeredSurface&) = delete;
     HDC Dc() const { return dc_; }
     SIZE Size() const { return size_; }
+    std::optional<COLORREF> BackdropColor(HDC screen, POINT origin, LONG x, LONG y) const;
     void Present(HWND window);
 private:
     SIZE size_;
     HDC dc_ = nullptr;
     HBITMAP bitmap_ = nullptr;
     HGDIOBJ previous_ = nullptr;
+    const RGBQUAD* pixels_ = nullptr;
+    std::optional<POINT> presentedAt_;
 };
 
 class Canvas {
@@ -63,6 +67,7 @@ private:
 
 D2D1_COLOR_F Color(COLORREF color, float alpha = 1);
 D2D1_COLOR_F Alpha(D2D1_COLOR_F color, float alpha);
+float TextWidth(std::wstring_view text, Font font = Font::Body);
 bool TransparencyEnabled();
 void ApplyBackdrop(HWND window, bool allowGlass = true);
 void ApplyBackdrop(HWND window, Material material);

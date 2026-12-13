@@ -194,22 +194,19 @@ Renderer::Image Renderer::DecodeIcon(const IconSpec& icon, int pixels, IWICImagi
         IconHandle handle{stock.hIcon};
         Check(imaging->CreateBitmapFromHICON(handle.value, image.GetAddressOf()), "Icon bitmap");
     }
-    ComPtr<IWICBitmapScaler> scaler;
-    IWICBitmapSource* source = image.Get();
-    {
-        Check(imaging->CreateBitmapScaler(scaler.GetAddressOf()), "Icon scaler");
-        Check(scaler->Initialize(source, static_cast<UINT>(pixels), static_cast<UINT>(pixels),
-            WICBitmapInterpolationModeFant), "Embedded icon scale");
-        source = scaler.Get();
-    }
     ComPtr<IWICFormatConverter> converter;
     Check(imaging->CreateFormatConverter(converter.GetAddressOf()), "Icon converter");
-    Check(converter->Initialize(source, GUID_WICPixelFormat32bppPBGRA,
+    Check(converter->Initialize(image.Get(), GUID_WICPixelFormat32bppPBGRA,
         WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom), "Icon format");
+    ComPtr<IWICBitmapScaler> scaler;
+    Check(imaging->CreateBitmapScaler(scaler.GetAddressOf()), "Icon scaler");
+    Check(scaler->Initialize(converter.Get(), static_cast<UINT>(pixels), static_cast<UINT>(pixels),
+        WICBitmapInterpolationModeFant), "Embedded icon scale");
+    IWICBitmapSource* source = scaler.Get();
     Image result;
-    Check(converter->GetSize(&result.width, &result.height), "Decoded icon size");
+    Check(source->GetSize(&result.width, &result.height), "Decoded icon size");
     result.pixels.resize(static_cast<std::size_t>(result.width) * result.height * 4);
-    Check(converter->CopyPixels(nullptr, result.width * 4, static_cast<UINT>(result.pixels.size()), result.pixels.data()), "Decoded icon pixels");
+    Check(source->CopyPixels(nullptr, result.width * 4, static_cast<UINT>(result.pixels.size()), result.pixels.data()), "Decoded icon pixels");
     return result;
 }
 
