@@ -10,7 +10,6 @@ inline COLORREF text = RGB(29, 29, 31);
 inline COLORREF muted = RGB(134, 134, 139);
 inline COLORREF border = RGB(214, 218, 225);
 inline COLORREF accent = RGB(0, 122, 255);
-inline COLORREF toggleGreen = RGB(52, 199, 89);
 inline COLORREF danger = RGB(255, 59, 48);
 inline COLORREF caption = RGB(232, 238, 245);
 inline D2D1_COLOR_F glassTint = D2D1::ColorF(0.92f, 0.95f, 0.98f, 0.72f);
@@ -53,11 +52,14 @@ inline constexpr float trayMenuRowHeight = 28;
 inline constexpr float trayMenuSeparatorHeight = 9;
 inline constexpr float trayMenuMinimumWidth = 240;
 inline bool highContrast = false;
-struct NavigationPalette { COLORREF background, text, muted, hover, pressed, selection, selectedText; };
-inline NavigationPalette SettingsNavigation() {
-    if (highContrast) return {background, text, text, background, accent, accent, panelSelectedText};
-    return {RGB(29, 40, 57), RGB(225, 232, 243), RGB(163, 181, 203), RGB(44, 58, 78),
-        RGB(0, 106, 225), RGB(0, 122, 255), RGB(255, 255, 255)};
+// Keep the window's contrast and accents independent of the search and menu surfaces.
+struct SettingsPalette {
+    COLORREF sidebar, ink, secondary, accent, tint, rail, switchOff;
+};
+inline SettingsPalette SettingsColors() {
+    if (highContrast) return {background, text, text, accent, accent, background, background};
+    return {RGB(232, 240, 245), RGB(24, 44, 60), RGB(81, 102, 119), RGB(0, 108, 132),
+        RGB(220, 241, 246), RGB(235, 240, 244), RGB(121, 139, 154)};
 }
 inline void RefreshPalette() {
     HIGHCONTRASTW contrast{sizeof(HIGHCONTRASTW), 0, nullptr};
@@ -111,7 +113,7 @@ inline void RefreshPalette() {
     tray = shadow = sheen = clear;
 }
 inline constexpr wchar_t fontFamily[] = L"Segoe UI";
-inline constexpr int captionHeight = 48;
+inline constexpr int captionHeight = 56;
 inline constexpr int captionButtonWidth = 36;
 inline constexpr int captionButtonHeight = 30;
 inline constexpr int captionInset = 10;
@@ -120,11 +122,11 @@ inline constexpr int contentInset = 24;
 inline constexpr int groupInset = 16;
 inline constexpr int groupRadius = 10;
 inline constexpr int navigationInset = 12;
-inline constexpr int navigationHeight = 36;
-inline constexpr int settingsRowHeight = 28;
+inline constexpr int navigationHeight = 40;
+inline constexpr int settingsRowHeight = 30;
 inline constexpr int settingsControlWidth = 254;
 inline constexpr int clientWidth = 752;
-inline constexpr int clientHeight = 472;
+inline constexpr int clientHeight = 520 - captionHeight;
 inline constexpr int appRowHeight = 44;
 inline constexpr int appIconSize = 28;
 } // namespace dock::settingsTheme

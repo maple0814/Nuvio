@@ -122,12 +122,13 @@ private:
     void MouseLeave();
     void ContextMenu(POINT point, bool fromTray = false);
     void OpenSettings(int targetPage = -1);
+    void SwitchSettingsPage(int page);
     void CreateSettingsControls(HWND window);
     void CreateSettingsPageControls(HWND window);
     void DestroySettingsPageControls();
     void UpdateSettingsFonts(HWND window);
     static LRESULT CALLBACK SettingsViewportProc(HWND viewport, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data);
-    void LayoutSettings(HWND window);
+    void LayoutSettings(HWND window, int previousScroll = -1);
     void ScrollSettings(HWND window, int position);
     bool TranslateSettingsMessage(MSG& message);
     void PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect* clip = nullptr);

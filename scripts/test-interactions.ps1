@@ -235,7 +235,7 @@ try {
     Mouse 0x201 $running[0] $running[1]; Mouse 0x200 $running[0] 0; Mouse 0x202 $running[0] 0
     Assert ((@(Pins) -join '|') -eq ($remaining -join '|')) 'Dropping a running app outside the Dock pinned it.'
     [void](Send $main 0x111 12)
-    $panel=[InteractionProbe]::Find($process.Id,'WinDock.Settings'); Click $panel 206
+    $panel=[InteractionProbe]::Find($process.Id,'WinDock.Settings'); Click $panel 200; Click $panel 255
     $list=[InteractionProbe]::GetDlgItem($panel,270)
     Assert ((Send $list 0x18b).ToInt64() -eq $remaining.Count) 'Pinned manager does not show the existing pins.'
     $running=Position 2; $destination=Position 1
@@ -263,7 +263,7 @@ try {
     $main=[InteractionProbe]::Find($process.Id,'WinDock.VisualPrototype')
     Assert ((@(Pins) -join '|') -eq ($dragPinned -join '|')) 'Dragged pin or manager order was lost after restarting.'
     [void](Send $main 0x111 12)
-    $panel=[InteractionProbe]::Find($process.Id,'WinDock.Settings'); Click $panel 206
+    $panel=[InteractionProbe]::Find($process.Id,'WinDock.Settings'); Click $panel 200; Click $panel 255
     $list=[InteractionProbe]::GetDlgItem($panel,270)
     Select-Pin $panel 1; Click $panel 273
     Assert ((@(Pins) -join '|') -eq ($remaining -join '|')) 'Unpin did not remove just the selected shortcut.'
@@ -288,14 +288,14 @@ try {
     Select-Pin $panel 1; Click $panel 273
     [void](Send $panel 0x10)
     [void](Send $main 0x111 12)
-    $panel=[InteractionProbe]::Find($process.Id,'WinDock.Settings'); Click $panel 200; Click $panel 248
+    $panel=[InteractionProbe]::Find($process.Id,'WinDock.Settings'); Click $panel 200; Click $panel 256; Click $panel 248
     $running=Position 0
     $targetX=$running[0]-36
     Mouse 0x201 $running[0] $running[1]; Mouse 0x200 $targetX $running[1]; Mouse 0x202 $targetX $running[1]
     Assert ((@(Pins))[0] -eq $fixtureExe) 'A running app cannot create a fixed section with all system shortcuts hidden.'
-    Click $panel 206; Select-Pin $panel 0; Click $panel 273
+    Click $panel 257; Click $panel 255; Select-Pin $panel 0; Click $panel 273
     Assert (@(Pins).Count -eq 1) 'The manager cannot return to a Dock containing only Recycle Bin.'
-    Click $panel 200; Click $panel 248
+    Click $panel 200; Click $panel 256; Click $panel 248
     [void](Send $panel 0x10)
     [void](Send $main 0x111 12)
     $panel=[InteractionProbe]::Find($process.Id,'WinDock.Settings'); Assert ($panel -ne [IntPtr]::Zero) 'Settings did not open.'; Click $panel 205
@@ -372,7 +372,7 @@ try {
     $main=[InteractionProbe]::Find($process.Id,'WinDock.VisualPrototype')
     Assert ($main -ne [IntPtr]::Zero -and ((@(Pins) -join '|') -eq ($migrated -join '|'))) 'Restart recreated Downloads or changed preserved pins.'
     [void](Send $main 0x111 12)
-    $panel=[InteractionProbe]::Find($process.Id,'WinDock.Settings'); Click $panel 206
+    $panel=[InteractionProbe]::Find($process.Id,'WinDock.Settings'); Click $panel 200; Click $panel 255
     Select-Pin $panel 2
     Assert ([InteractionProbe]::IsWindowEnabled([InteractionProbe]::GetDlgItem($panel,273))) 'Migrated custom folder cannot be managed as an ordinary pin.'
     Click $panel 273

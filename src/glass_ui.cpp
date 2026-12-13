@@ -59,7 +59,7 @@ struct Resources {
         const wchar_t* family = SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0) ?
             metrics.lfMessageFont.lfFaceName : settingsTheme::fontFamily;
         constexpr std::array<float, static_cast<std::size_t>(Font::Count)> sizes{
-            13, 13, 18, 13, 10.5f, 26, 12, 11.5f, 10.5f, 13
+            13, 13, 18, 13, 10.5f, 22, 12, 11.5f, 10.5f, 13
         };
         for (std::size_t i = 0; i < fonts.size(); ++i) {
             const auto font = static_cast<Font>(i);

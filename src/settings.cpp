@@ -34,6 +34,7 @@ enum ControlId {
     resetButton = 241, resourceButton, feedbackText,
     hideTaskbarCheck = 245, hideTaskbarHint, systemItemsLabel, showSettingsCheck,
     showDesktopCheck = 250, materialLabel, materialSolid, materialFrosted, materialClear,
+    dockPinnedButton = 255, dockSystemButton, dockSystemBackButton, dockPinnedBackButton,
     monitorLabel = 263, monitorCombo, fullscreenCheck,
     pinnedList = 270, pinMoveUp, pinMoveDown, pinRemove, pinnedHint,
     showTrayIconCheck = 280,
@@ -50,7 +51,7 @@ enum ControlId {
     quickLayoutHint, firstSectionLabel, secondSectionLabel,
     showDockClockCheck, dockClockPlacementLabel, dockClockLeft, dockClockRight,
     dockClockWeekdayLabel, dockClockWeekdayShort, dockClockWeekdayFull,
-    showStatusBarCheck = 387,
+    showStatusBarCheck = 387, dockClockSectionLabel = 410,
     dockWakeHotkeyLabel = 378, dockWakeHotkeyValue, dockWakeHotkeyChange, dockWakeDoubleTap, dockWakeStatus,
     quickDoubleTap, clipboardDoubleTap, dockWakeSectionLabel, launchAtStartupCheck,
     statusMaterialLabel = 388, statusMaterialSolid, statusMaterialFrosted, statusMaterialClear,
@@ -62,33 +63,38 @@ enum ControlId {
     statusTrayIconFirst = 1000
 };
 // Keep existing page/control IDs stable. Page 2 contains the top status bar.
-constexpr int navigationOrder[]{0, 1, 2, 6, 7, 8, 5, 4};
-constexpr int navigationRows[]{36, 76, 116, 188, 228, 268, 340, 380};
+// Pinned apps and Dock system items are secondary pages opened from Dock.
+constexpr int navigationOrder[]{0, 7, 8, 1, 2, 5, 4};
+constexpr int navigationRows[]{32, 78, 124, 208, 254, 338, 384};
 static_assert(std::size(navigationOrder) == std::size(navigationRows));
-struct NavigationGroup { int top; const wchar_t *english, *chinese; };
+struct NavigationGroup { int firstRow; const wchar_t *english, *chinese; };
 constexpr NavigationGroup navigationGroups[]{
-    {12, L"Workspace", L"桌面"}, {164, L"Tools", L"工具"}, {316, L"General", L"常规"}
+    {0, L"Features", L"功能"}, {3, L"Interface", L"界面"}, {5, L"Other", L"其他"}
 };
 struct SettingsBand { int top, bottom; };
-constexpr SettingsBand dockControls{78, 229}, dockSystem{267, 440};
-constexpr SettingsBand appearanceSurface{78, 194}, appearanceMetrics{234, 344}, appearanceLanguage{360, 416};
-constexpr SettingsBand statusVisibility{78, 328}, statusSurface{368, 512};
-constexpr int statusTrayTop = 568, statusTrayRowHeight = 56, maxStatusTrayIcons = 2048;
+constexpr SettingsBand dockControls{32, 178}, dockShortcuts{218, 274}, dockFeatures{314, 432};
+constexpr SettingsBand dockSystemPage{32, 136};
+constexpr SettingsBand appearanceSurface{32, 170}, appearanceMetrics{210, 344}, appearanceLanguage{364, 432};
+constexpr SettingsBand statusVisibility{32, 282}, statusSurface{322, 466};
+constexpr int statusTrayTop = 522, statusTrayRowHeight = 56, maxStatusTrayIcons = 2048;
 SettingsBand StatusTrayBand(std::size_t count) {
     return {statusTrayTop, statusTrayTop + 16 + static_cast<int>(std::max(std::size_t{1}, count)) * statusTrayRowHeight};
 }
 bool IsStatusTrayRow(int id) { return id >= statusTrayIconFirst && id < statusTrayIconFirst + maxStatusTrayIcons; }
-constexpr SettingsBand aboutSupport{78, 216}, aboutUpdates{256, 326};
-constexpr SettingsBand behaviorDisplay{78, 243}, behaviorSystem{275, 339}, behaviorShortcut{371, 440};
-constexpr SettingsBand searchShortcut{50, 159}, searchAppearance{170, 310}, searchSources{338, 444};
-constexpr SettingsBand clipboardShortcut{78, 198}, clipboardStorage{236, 348};
-constexpr int pinnedListTop = 78, scannedListTop = 143, appListBottom = 380;
+constexpr SettingsBand aboutSupport{32, 196}, aboutUpdates{236, 320};
+constexpr SettingsBand behaviorDisplay{32, 200}, behaviorSystem{240, 316}, behaviorShortcut{356, 432};
+constexpr SettingsBand searchShortcut{6, 120}, searchAppearance{132, 280}, searchSources{320, 432};
+constexpr SettingsBand clipboardShortcut{32, 158}, clipboardStorage{198, 310};
+constexpr int pinnedListTop = 50, scannedListTop = 94, appListBottom = 358;
+constexpr SettingsBand appSearch{54, 84};
+constexpr int appSearchInset = 88, appSearchLeading = 36, appSearchTrailing = 10, appSearchVertical = 5;
 
 struct SectionLabels { const wchar_t* first; const wchar_t* second; };
 SectionLabels DetailSections(int page, Language language) {
     const bool zh = language == Language::Chinese;
     switch (page) {
-    case 0: return {zh ? L"尺寸与显示" : L"Size and visibility", nullptr};
+    case 0: return {zh ? L"Dock 行为" : L"Dock behavior", zh ? L"快捷入口" : L"Dock shortcuts"};
+    case 3: return {zh ? L"在 Dock 中显示" : L"Show in Dock", nullptr};
     case 1: return {zh ? L"材质与颜色" : L"Material and color", zh ? L"透明度与圆角" : L"Opacity and corners"};
     case 2: return {zh ? L"显示与托盘" : L"Visibility and tray", zh ? L"材质与主题色" : L"Material and theme color"};
     case 4: return {zh ? L"产品信息" : L"Product information", zh ? L"软件更新" : L"Software updates"};
@@ -110,17 +116,31 @@ RECT SettingsBounds(const RECT& work, UINT dpi, const RECT* preferred = nullptr)
     return {x, y, x + width, y + height};
 }
 
-bool SettingsPageItem(int id) { return id != IDCANCEL && id != settingsScrollBar && (id < tabDock || id > tabClipboard); }
+bool SettingsCaptionItem(int id) {
+    return id == IDCANCEL || id == pageTitle || id == resetButton || id == dockSystemBackButton ||
+        id == dockPinnedBackButton || id == addAppsButton || id == quickTry || id == clipboardTry;
+}
+
+bool SettingsPageItem(int id) {
+    return !SettingsCaptionItem(id) && id != settingsScrollBar && (id < tabDock || id > tabClipboard);
+}
+
+int SettingsPageFocus(int page) {
+    if (page == 3) return dockSystemBackButton;
+    if (page == 6) return dockPinnedBackButton;
+    return tabDock + page;
+}
 
 int SettingsPageHeight(int page, std::size_t trayCount) {
     switch (page) {
-    case 0: return dockSystem.bottom + 32;
+    case 0: return dockFeatures.bottom + 32;
     case 1: return appearanceLanguage.bottom + 32;
     case 2: return StatusTrayBand(trayCount).bottom + 32;
+    case 3: return dockSystemPage.bottom + 32;
     case 4: return aboutUpdates.bottom + 32;
     case 5: return behaviorShortcut.bottom + 32;
-    case 6: return 468;
-    case 7: return searchSources.bottom + 28;
+    case 6: return appListBottom + 106;
+    case 7: return searchSources.bottom + 32;
     case 8: return clipboardStorage.bottom + 50 + 32;
     default: return settingsTheme::clientHeight;
     }
@@ -168,8 +188,8 @@ void DrawNavigationSymbol(glass::Canvas& canvas, int page, float x, float y, D2D
         canvas.Circle(x + 15, y + 4, 0.7f, color);
         break;
     case 3:
-        rim(1, 1, 17, 17, 8); rim(5, 1, 13, 17, 4);
-        line(1, 9, 17, 9); line(3, 5, 15, 5); line(3, 13, 15, 13);
+        rim(1, 1, 7.5f, 7.5f, 1.5f); rim(10.5f, 1, 17, 7.5f, 1.5f);
+        rim(1, 10.5f, 7.5f, 17, 1.5f); rim(10.5f, 10.5f, 17, 17, 1.5f);
         break;
     case 4:
         rim(1, 1, 17, 17, 8); canvas.Circle(x + 9, y + 5, 1, color);
@@ -504,15 +524,17 @@ void App::OpenSettings(int targetPage) {
     if (options_.smokeTest) return;
     try {
         const bool navigate = std::find(std::begin(navigationOrder), std::end(navigationOrder), targetPage) != std::end(navigationOrder);
+        const bool secondary = targetPage == 3 || targetPage == 6;
         if (settingsWindow_ && IsWindow(settingsWindow_)) {
             if (navigate) SendMessageW(settingsWindow_, WM_COMMAND, tabDock + targetPage, 0);
+            else if (secondary) SwitchSettingsPage(targetPage);
             if (targetPage == 6 && showingInstalledApps_) SendMessageW(settingsWindow_, WM_COMMAND, backToPinnedApps, 0);
             UpdateSettingsControls();
             ShowWindow(settingsWindow_, SW_RESTORE);
             SetForegroundWindow(settingsWindow_);
             return;
         }
-        if (navigate) settingsPage_ = targetPage;
+        if (navigate || secondary) settingsPage_ = targetPage;
         InitializeTrackbars();
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
@@ -538,11 +560,26 @@ void App::OpenSettings(int targetPage) {
         ShowWindow(panel, SW_SHOWNORMAL);
         UpdateWindow(panel);
         SetForegroundWindow(panel);
-        SetFocus(Control(panel, tabDock + settingsPage_));
+        SetFocus(Control(panel, SettingsPageFocus(settingsPage_)));
     } catch (const std::exception& error) {
         const std::wstring message(error.what(), error.what() + std::char_traits<char>::length(error.what()));
         MessageBoxW(window_, message.c_str(), Texts(language_).settingsTitle, MB_OK | MB_ICONWARNING);
     }
+}
+
+void App::SwitchSettingsPage(int page) {
+    if (!settingsWindow_ || !IsWindow(settingsWindow_) || settingsPage_ == page) return;
+    if (settingsDirty_) CommitPanelSettings();
+    const bool showFocus = !(SendMessageW(settingsWindow_, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+    DestroySettingsPageControls();
+    settingsScroll_ = settingsWheel_ = 0;
+    settingsPage_ = page;
+    CreateSettingsPageControls(settingsWindow_);
+    LayoutSettings(settingsWindow_);
+    UpdateSettingsControls();
+    UpdateSettingsPage();
+    if (showFocus) SendMessageW(settingsWindow_, WM_CHANGEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS), 0);
+    SetFocus(Control(settingsWindow_, SettingsPageFocus(page)));
 }
 
 void App::UpdateSettingsFonts(HWND window) {
@@ -555,7 +592,7 @@ void App::UpdateSettingsFonts(HWND window) {
     LOGFONTW font = metrics.lfMessageFont;
     font.lfHeight = -MulDiv(10, static_cast<int>(dpi), 72);
     const HFONT body = CreateFontIndirectW(&font);
-    font.lfHeight = -MulDiv(14, static_cast<int>(dpi), 72);
+    font.lfHeight = -Pixel(window, 22);
     font.lfWeight = FW_SEMIBOLD;
     const HFONT title = CreateFontIndirectW(&font);
     if (!body || !title) {
@@ -630,21 +667,26 @@ void App::CreateSettingsPageControls(HWND window) {
     case 0:
         create(L"STATIC", strings.sizeLabel, SS_LEFT, sizeLabel);
         create(L"STATIC", L"", SS_RIGHT, sizeValue);
+        create(L"STATIC", language_ == Language::Chinese ? L"时钟和状态栏" : L"Clock and status bar", SS_LEFT, dockClockSectionLabel);
         addTrackbar(sizeTrack, strings.sizeLabel, 36, 72);
         create(L"BUTTON", strings.autoHideLabel, WS_TABSTOP | BS_AUTOCHECKBOX, autoHideCheck);
         create(L"BUTTON", strings.hideTaskbarLabel, WS_TABSTOP | BS_AUTOCHECKBOX, hideTaskbarCheck);
         create(L"STATIC", strings.hideTaskbarHint, SS_LEFT, hideTaskbarHint);
-        create(L"STATIC", strings.systemItemsLabel, SS_LEFT, systemItemsLabel);
-        create(L"BUTTON", strings.showSettingsLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showSettingsCheck);
-        create(L"BUTTON", strings.showDesktopLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showDesktopCheck);
+        create(L"BUTTON", language_ == Language::Chinese ? L"固定应用" : L"Pinned apps", WS_TABSTOP | BS_PUSHBUTTON, dockPinnedButton);
+        create(L"BUTTON", strings.systemItemsLabel, WS_TABSTOP | BS_PUSHBUTTON, dockSystemButton);
         create(L"BUTTON", strings.showDockClockLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showDockClockCheck);
+        create(L"BUTTON", strings.showStatusBarLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showStatusBarCheck);
         create(L"STATIC", strings.dockClockPlacementLabel, SS_LEFT, dockClockPlacementLabel);
         create(L"BUTTON", strings.dockClockPositions[0], WS_TABSTOP | BS_OWNERDRAW, dockClockLeft);
         create(L"BUTTON", strings.dockClockPositions[1], WS_TABSTOP | BS_OWNERDRAW, dockClockRight);
         create(L"STATIC", strings.dockClockWeekdayLabel, SS_LEFT, dockClockWeekdayLabel);
         create(L"BUTTON", strings.dockClockWeekdayFormats[0], WS_TABSTOP | BS_OWNERDRAW, dockClockWeekdayShort);
         create(L"BUTTON", strings.dockClockWeekdayFormats[1], WS_TABSTOP | BS_OWNERDRAW, dockClockWeekdayFull);
-        create(L"BUTTON", strings.showStatusBarLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showStatusBarCheck);
+        break;
+    case 3:
+        create(L"BUTTON", language_ == Language::Chinese ? L"返回 Dock" : L"Back to Dock", WS_TABSTOP | BS_PUSHBUTTON, dockSystemBackButton);
+        create(L"BUTTON", strings.showSettingsLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showSettingsCheck);
+        create(L"BUTTON", strings.showDesktopLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showDesktopCheck);
         break;
     case 1: {
         create(L"BUTTON", strings.resetButton, WS_TABSTOP | BS_PUSHBUTTON, resetButton);
@@ -739,12 +781,13 @@ void App::CreateSettingsPageControls(HWND window) {
     }
     case 6: {
         if (!settingsIcons_) settingsIcons_ = std::make_unique<ListIconCache>(window, listIconReadyMessage);
+        create(L"BUTTON", language_ == Language::Chinese ? L"返回 Dock" : L"Back to Dock", WS_TABSTOP | BS_PUSHBUTTON, dockPinnedBackButton);
         create(L"BUTTON", strings.addAppsButton, WS_TABSTOP | BS_PUSHBUTTON, addAppsButton);
         create(L"BUTTON", strings.backToPinnedApps, WS_TABSTOP | BS_PUSHBUTTON, backToPinnedApps);
         create(L"BUTTON", strings.rescanInstalledApps, WS_TABSTOP | BS_PUSHBUTTON, scanInstalledApps);
         create(L"STATIC", L"", SS_LEFT, scanSource);
         create(L"STATIC", strings.searchInstalledApps, SS_LEFT, installedAppSearchLabel);
-        const HWND search = create(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, installedAppSearch);
+        const HWND search = create(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, installedAppSearch);
         SendMessageW(search, EM_SETLIMITTEXT, 256, 0);
         const HWND list = create(L"LISTBOX", strings.pageNames[6], WS_TABSTOP | WS_VSCROLL |
             LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | LBS_WANTKEYBOARDINPUT, pinnedList);
@@ -763,9 +806,10 @@ void App::CreateSettingsPageControls(HWND window) {
         create(L"BUTTON", text.enable, WS_TABSTOP | BS_AUTOCHECKBOX, quickEnable);
         for (const int id : {quickHotkeyLabel, quickHotkeyValue, quickLayoutLabel, quickLayoutHint, quickFileHint, quickWidthLabel})
             create(L"STATIC", L"", SS_LEFT, id);
-        for (const int id : {quickChange, quickVertical, quickHorizontal})
-            create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, id);
+        create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, quickChange);
         create(L"BUTTON", L"", WS_TABSTOP | BS_AUTOCHECKBOX, quickDoubleTap);
+        for (const int id : {quickVertical, quickHorizontal})
+            create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, id);
         addTrackbar(quickWidthTrack, text.windowWidth, minSearchWidth, maxSearchWidth, 10);
         for (const int id : {quickWidthValue, quickThemeLabel, quickStatus, quickFolderPath})
             create(L"STATIC", L"", SS_LEFT, id);
@@ -774,17 +818,18 @@ void App::CreateSettingsPageControls(HWND window) {
         UpdateQuickSearchSettings();
         break;
     }
-    case 8:
+    case 8: {
         create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, clipboardTry);
         create(L"BUTTON", L"", WS_TABSTOP | BS_AUTOCHECKBOX, clipboardEnable);
         for (const int id : {clipboardHotkeyLabel, clipboardHotkeyValue, clipboardSettingsHint, clipboardStatus, clipboardDirectoryLabel})
             create(L"STATIC", L"", SS_LEFT, id);
         create(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS | SS_NOPREFIX, clipboardDirectoryValue);
-        for (const int id : {clipboardChange, clipboardDirectoryChange})
-            create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, id);
+        create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, clipboardChange);
         create(L"BUTTON", L"", WS_TABSTOP | BS_AUTOCHECKBOX, clipboardDoubleTap);
+        create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, clipboardDirectoryChange);
         UpdateQuickSearchSettings();
         break;
+    }
     default:
         throw std::runtime_error("Unknown settings page");
     }
@@ -802,7 +847,7 @@ void App::DestroySettingsPageControls() {
     showingInstalledApps_ = false;
 }
 
-void App::LayoutSettings(HWND window) {
+void App::LayoutSettings(HWND window, int previousScroll) {
     RECT client{};
     GetClientRect(window, &client);
     const int dpi = static_cast<int>(GetDpiForWindow(window));
@@ -814,28 +859,57 @@ void App::LayoutSettings(HWND window) {
     settingsScroll_ = std::clamp(settingsScroll_, 0, settingsScrollLimit_);
     const HWND bar = Control(window, settingsScrollBar);
     const int barWidth = GetSystemMetricsForDpi(SM_CXVSCROLL, dpi);
+    const HWND viewport = GetDlgItem(window, settingsViewport);
     SetWindowPos(bar, nullptr, client.right - barWidth, Pixel(window, caption), barWidth, Pixel(window, height),
-        SWP_NOZORDER | SWP_NOACTIVATE | (settingsScrollLimit_ ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | (settingsScrollLimit_ ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     // Normal-height pages keep their original dialog parent. Compact pages use a
     // clipped child window so scrolled controls cannot paint over the caption.
-    const HWND viewport = GetDlgItem(window, settingsViewport);
     const int sidebar = Pixel(window, settingsTheme::sidebarWidth);
-    SetWindowPos(viewport, nullptr, sidebar, Pixel(window, caption), std::max(0L, client.right - sidebar - barWidth), Pixel(window, height),
-        SWP_NOZORDER | SWP_NOACTIVATE | (settingsScrollLimit_ ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    // Dialog navigation visits siblings in Z order. Keep header actions ahead of the viewport.
+    SetWindowPos(viewport, HWND_BOTTOM, sidebar, Pixel(window, caption), std::max(0L, client.right - sidebar - barWidth), Pixel(window, height),
+        SWP_NOACTIVATE | SWP_NOREDRAW | (settingsScrollLimit_ ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    const int pixelDelta = previousScroll < 0 ? 0 : Pixel(window, settingsScroll_) - Pixel(window, previousScroll);
+    bool scrolledBackground = previousScroll >= 0;
+    if (pixelDelta && settingsScrollLimit_) {
+        if (ScrollWindowEx(viewport, 0, -pixelDelta, nullptr, nullptr, nullptr, nullptr,
+            SW_SCROLLCHILDREN | SW_INVALIDATE) == ERROR) {
+            scrolledBackground = false;
+        }
+    }
     SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS, 0, contentHeight - 1, static_cast<UINT>(std::max(0, height)), settingsScroll_};
     SetScrollInfo(bar, SB_CTL, &info, TRUE);
+    HDWP deferredWindow = BeginDeferWindowPos(static_cast<int>(std::size(navigationOrder) + 8));
+    HDWP deferredViewport = settingsScrollLimit_ ?
+        BeginDeferWindowPos(static_cast<int>(settingsPageControls_.size() + 8)) : nullptr;
     const auto place = [&](int id, int x, int y, int w, int h) {
         const HWND control = Control(window, id);
         if (!control) return;
         const bool inViewport = settingsScrollLimit_ && SettingsPageItem(id);
         const HWND parent = inViewport ? viewport : window;
-        if (GetParent(control) != parent) SetParent(control, parent);
-        const int top = inViewport ? y - settingsScroll_ : id == IDCANCEL ? y : caption + y;
-        SetWindowPos(control, nullptr, Pixel(window, x) - (inViewport ? sidebar : 0), Pixel(window, top),
-            Pixel(window, w), Pixel(window, h), SWP_NOACTIVATE | SWP_NOZORDER);
+        const bool reparent = GetParent(control) != parent;
+        if (reparent) SetParent(control, parent);
+        const int top = inViewport ? y - settingsScroll_ : SettingsCaptionItem(id) ? y : caption + y;
+        // SetParent inserts each control first. Append moved rows in visual order for Tab.
+        const UINT flags = SWP_NOACTIVATE | SWP_NOREDRAW | (reparent ? 0 : SWP_NOZORDER);
+        const int left = Pixel(window, x) - (inViewport ? sidebar : 0);
+        // Round shared edges together, including adjoining segments at fractional scale.
+        const int width = Pixel(window, x + w) - Pixel(window, x);
+        const int controlPixelsHeight = Pixel(window, top + h) - Pixel(window, top);
+        auto& deferred = inViewport ? deferredViewport : deferredWindow;
+        if (deferred) {
+            const auto next = DeferWindowPos(deferred, control, HWND_BOTTOM, left, Pixel(window, top), width, controlPixelsHeight, flags);
+            if (next) {
+                deferred = next;
+                return;
+            }
+            EndDeferWindowPos(deferred);
+            deferred = nullptr;
+        }
+        SetWindowPos(control, HWND_BOTTOM, left, Pixel(window, top), width, controlPixelsHeight, flags);
     };
-    place(IDCANCEL, width - settingsTheme::captionInset - settingsTheme::captionButtonWidth,
-        (caption - settingsTheme::captionButtonHeight) / 2, settingsTheme::captionButtonWidth, settingsTheme::captionButtonHeight);
+    const int closeLeft = width - settingsTheme::captionInset - settingsTheme::captionButtonWidth;
+    place(IDCANCEL, closeLeft, (caption - settingsTheme::captionButtonHeight) / 2,
+        settingsTheme::captionButtonWidth, settingsTheme::captionButtonHeight);
     const bool compactNav = height < navigationRows[std::size(navigationRows) - 1] + settingsTheme::navigationHeight;
     const int navStep = std::min(settingsTheme::navigationHeight, std::max(1, height / static_cast<int>(std::size(navigationOrder))));
     for (std::size_t row = 0; row < std::size(navigationOrder); ++row) {
@@ -852,16 +926,18 @@ void App::LayoutSettings(HWND window) {
     const int controlWidth = std::min(settingsTheme::settingsControlWidth, contentWidth * 3 / 5);
     const int controlLeft = right - controlWidth;
     const int rowHeight = settingsTheme::settingsRowHeight;
-    constexpr int headerActionTop = 10;
-    const bool headerAction = settingsPage_ == 1 || settingsPage_ == 7 || settingsPage_ == 8 || settingsPage_ == 6;
-    place(pageTitle, pageLeft, 2, pageWidth - (headerAction ? 168 : 0), 44);
+    int titleRight = closeLeft - 12;
+    const auto headerButton = [&](int id, int buttonWidth) {
+        place(id, titleRight - buttonWidth, (caption - rowHeight) / 2, buttonWidth, rowHeight);
+        titleRight -= buttonWidth + 10;
+    };
     const auto heading = [&](int id, SettingsBand band) {
         place(id, pageLeft, band.top - 26, pageWidth, 22);
     };
     const auto sliderRow = [&](int label, int track, int value, int y) {
         place(label, contentLeft, y, controlLeft - contentLeft - 8, rowHeight);
-        place(track, controlLeft, y + 2, controlWidth - 64, 24);
-        place(value, right - 56, y, 56, rowHeight);
+        place(track, controlLeft, y + (rowHeight - 24) / 2, controlWidth - 72, 24);
+        place(value, right - 64, y, 64, rowHeight);
     };
     const auto switchRow = [&](int id, int y) {
         place(id, contentLeft, y, contentWidth, rowHeight);
@@ -872,7 +948,7 @@ void App::LayoutSettings(HWND window) {
         const int valueWidth = std::min(146, contentWidth / 3);
         const int valueLeft = right - changeWidth - gap - valueWidth;
         place(label, contentLeft, y, valueLeft - contentLeft - gap, rowHeight);
-        place(value, valueLeft, y + 2, valueWidth, rowHeight - 4);
+        place(value, valueLeft, y, valueWidth, rowHeight);
         place(change, right - changeWidth, y, changeWidth, rowHeight);
     };
     const auto choices = [&](int first, int count, int y) {
@@ -883,31 +959,44 @@ void App::LayoutSettings(HWND window) {
         }
     };
     switch (settingsPage_) {
-    case 0:
+    case 0: {
         heading(firstSectionLabel, dockControls);
-        sliderRow(sizeLabel, sizeTrack, sizeValue, dockControls.top + 10);
-        switchRow(autoHideCheck, dockControls.top + 55);
-        switchRow(hideTaskbarCheck, dockControls.top + 99);
-        place(hideTaskbarHint, contentLeft, dockControls.top + 127, contentWidth, 20);
-        heading(systemItemsLabel, dockSystem);
-        switchRow(showSettingsCheck, dockSystem.top + 4);
-        switchRow(showDesktopCheck, dockSystem.top + 32);
-        switchRow(showDockClockCheck, dockSystem.top + 60);
-        place(dockClockPlacementLabel, contentLeft, dockSystem.top + 88, contentWidth - controlWidth - 8, rowHeight);
-        choices(dockClockLeft, 2, dockSystem.top + 88);
-        place(dockClockWeekdayLabel, contentLeft, dockSystem.top + 116, contentWidth - controlWidth - 8, rowHeight);
-        choices(dockClockWeekdayShort, 2, dockSystem.top + 116);
-        switchRow(showStatusBarCheck, dockSystem.top + 144);
+        sliderRow(sizeLabel, sizeTrack, sizeValue, dockControls.top + 7);
+        switchRow(autoHideCheck, dockControls.top + 50);
+        switchRow(hideTaskbarCheck, dockControls.top + 88);
+        place(hideTaskbarHint, contentLeft, dockControls.top + 118, contentWidth, 20);
+
+        heading(secondSectionLabel, dockShortcuts);
+        const int columnWidth = (pageWidth - 12) / 2;
+        const int shortcutHeight = dockShortcuts.bottom - dockShortcuts.top;
+        place(dockPinnedButton, pageLeft, dockShortcuts.top, columnWidth, shortcutHeight);
+        place(dockSystemButton, pageRight - columnWidth, dockShortcuts.top, columnWidth, shortcutHeight);
+
+        heading(dockClockSectionLabel, dockFeatures);
+        const int featureWidth = columnWidth - 2 * inset;
+        place(showDockClockCheck, contentLeft, dockFeatures.top + 6, featureWidth, rowHeight);
+        place(showStatusBarCheck, right - featureWidth, dockFeatures.top + 6, featureWidth, rowHeight);
+        place(dockClockPlacementLabel, contentLeft, dockFeatures.top + 46, contentWidth - controlWidth - 8, rowHeight);
+        choices(dockClockLeft, 2, dockFeatures.top + 46);
+        place(dockClockWeekdayLabel, contentLeft, dockFeatures.top + 81, contentWidth - controlWidth - 8, rowHeight);
+        choices(dockClockWeekdayShort, 2, dockFeatures.top + 81);
+        break;
+    }
+    case 3:
+        headerButton(dockSystemBackButton, 128);
+        heading(firstSectionLabel, dockSystemPage);
+        switchRow(showSettingsCheck, dockSystemPage.top + 11);
+        switchRow(showDesktopCheck, dockSystemPage.top + 63);
         break;
     case 1: {
-        place(resetButton, pageRight - 154, headerActionTop, 154, rowHeight);
+        headerButton(resetButton, 148);
         heading(firstSectionLabel, appearanceSurface);
-        place(materialLabel, contentLeft, appearanceSurface.top + 8, contentWidth - controlWidth - 8, rowHeight);
-        choices(materialSolid, 3, appearanceSurface.top + 8);
-        place(colorLabel, contentLeft, appearanceSurface.top + 50, contentWidth, 22);
+        place(materialLabel, contentLeft, appearanceSurface.top + 12, contentWidth - controlWidth - 8, rowHeight);
+        choices(materialSolid, 3, appearanceSurface.top + 12);
+        place(colorLabel, contentLeft, appearanceSurface.top + 64, contentWidth, 22);
         const int presetWidth = std::min(contentWidth / 2, contentWidth - 204);
-        place(colorCombo, contentLeft, appearanceSurface.top + 76, presetWidth, 176);
-        place(customColorButton, contentLeft + presetWidth + 8, appearanceSurface.top + 74, contentWidth - presetWidth - 8, rowHeight);
+        place(colorCombo, contentLeft, appearanceSurface.top + 94, presetWidth, 176);
+        place(customColorButton, contentLeft + presetWidth + 12, appearanceSurface.top + 92, contentWidth - presetWidth - 12, rowHeight);
 
         heading(secondSectionLabel, appearanceMetrics);
         constexpr int metrics[][3] = {{opacityLabel, opacityTrack, opacityValue},
@@ -915,19 +1004,19 @@ void App::LayoutSettings(HWND window) {
         for (int i = 0; i < 3; ++i) {
             const auto& [label, track, value] = metrics[i];
             if (contentWidth < 420) {
-                sliderRow(label, track, value, appearanceMetrics.top + 5 + i * 36);
+                sliderRow(label, track, value, appearanceMetrics.top + 10 + i * 42);
                 continue;
             }
             constexpr int gap = 20;
             const int step = (contentWidth + gap) / 3;
             const int x = contentLeft + i * step;
             const int cell = i == 2 ? right - x : step - gap;
-            place(label, x, appearanceMetrics.top + 12, cell, 22);
-            place(value, x, appearanceMetrics.top + 34, cell, 34);
-            place(track, x, appearanceMetrics.top + 70, cell, 24);
+            place(label, x, appearanceMetrics.top + 18, cell, 22);
+            place(value, x, appearanceMetrics.top + 42, cell, 38);
+            place(track, x, appearanceMetrics.top + 90, cell, 24);
         }
-        place(languageLabel, contentLeft, appearanceLanguage.top + 14, contentWidth - controlWidth - 8, rowHeight);
-        choices(languageEnglish, 2, appearanceLanguage.top + 14);
+        place(languageLabel, contentLeft, appearanceLanguage.top + 19, contentWidth - controlWidth - 8, rowHeight);
+        choices(languageEnglish, 2, appearanceLanguage.top + 19);
         break;
     }
     case 2: {
@@ -955,43 +1044,45 @@ void App::LayoutSettings(HWND window) {
     }
     case 4:
         heading(firstSectionLabel, aboutSupport);
-        place(aboutText, contentLeft, aboutSupport.top + 10, contentWidth, 84);
-        place(helpButton, contentLeft, aboutSupport.bottom - 38, 138, rowHeight);
-        place(resourceButton, contentLeft + 146, aboutSupport.bottom - 38, 158, rowHeight);
+        place(aboutText, contentLeft, aboutSupport.top + 16, contentWidth, 94);
+        place(helpButton, contentLeft, aboutSupport.bottom - 46, 138, rowHeight);
+        place(resourceButton, contentLeft + 146, aboutSupport.bottom - 46, 158, rowHeight);
         heading(secondSectionLabel, aboutUpdates);
-        place(updateButton, right - 152, aboutUpdates.top + 21, 152, rowHeight);
-        place(updateStatusText, contentLeft, aboutUpdates.top + 9, contentWidth - 164, 52);
+        place(updateButton, right - 152, aboutUpdates.top + 27, 152, rowHeight);
+        place(updateStatusText, contentLeft, aboutUpdates.top + 20, contentWidth - 164, 54);
         break;
     case 5:
         heading(firstSectionLabel, behaviorDisplay);
         place(monitorLabel, contentLeft, behaviorDisplay.top + 8, controlLeft - contentLeft - 8, rowHeight);
         place(monitorCombo, controlLeft, behaviorDisplay.top + 10, controlWidth, 180);
-        switchRow(followMouseMonitorCheck, behaviorDisplay.top + 55);
+        switchRow(followMouseMonitorCheck, behaviorDisplay.top + 52);
         place(followMouseMonitorHint, contentLeft, behaviorDisplay.top + 83, contentWidth, 38);
-        switchRow(fullscreenCheck, behaviorDisplay.top + 130);
+        switchRow(fullscreenCheck, behaviorDisplay.top + 131);
         heading(secondSectionLabel, behaviorSystem);
         switchRow(showTrayIconCheck, behaviorSystem.top + 4);
-        switchRow(launchAtStartupCheck, behaviorSystem.top + 32);
+        switchRow(launchAtStartupCheck, behaviorSystem.top + 42);
         place(dockWakeSectionLabel, pageLeft, behaviorShortcut.top - 26, 150, 22);
         place(dockWakeStatus, pageLeft + 156, behaviorShortcut.top - 26, pageWidth - 156, 22);
         shortcutRow(dockWakeHotkeyLabel, dockWakeHotkeyValue, dockWakeHotkeyChange, behaviorShortcut.top + 4);
-        switchRow(dockWakeDoubleTap, behaviorShortcut.top + 37);
+        switchRow(dockWakeDoubleTap, behaviorShortcut.top + 42);
         break;
     case 6: {
-        place(addAppsButton, pageRight - 140, headerActionTop, 140, rowHeight);
-        place(scanInstalledApps, pageRight - 122, 56, 122, rowHeight);
-        place(backToPinnedApps, pageLeft, 56, 152, rowHeight);
-        place(scanSource, pageLeft, 86, pageWidth, 22);
-        place(installedAppSearchLabel, pageLeft, 112, 80, rowHeight);
-        place(installedAppSearch, pageLeft + 88, 112, pageWidth - 88, rowHeight);
+        headerButton(addAppsButton, 132);
+        headerButton(dockPinnedBackButton, 128);
+        place(backToPinnedApps, pageLeft, 2, 152, rowHeight);
+        place(scanInstalledApps, pageRight - 122, 2, 122, rowHeight);
+        place(scanSource, pageLeft, 32, pageWidth, 22);
+        place(installedAppSearchLabel, pageLeft, appSearch.top, appSearchInset - 8, rowHeight);
+        place(installedAppSearch, pageLeft + appSearchInset + appSearchLeading, appSearch.top + appSearchVertical,
+            pageWidth - appSearchInset - appSearchLeading - appSearchTrailing, appSearch.bottom - appSearch.top - 2 * appSearchVertical);
         const int listTop = showingInstalledApps_ ? scannedListTop : pinnedListTop;
         place(pinnedList, pageLeft + 1, listTop, pageWidth - 2, appListBottom - listTop);
-        const int toolbar = appListBottom + 10;
+        const int toolbar = appListBottom + 12;
         place(pinMoveUp, pageLeft, toolbar, 88, rowHeight);
         place(pinMoveDown, pageLeft + 96, toolbar, 88, rowHeight);
         place(pinRemove, pageRight - 116, toolbar, 116, rowHeight);
         place(pinInstalledApp, pageRight - 160, toolbar, 160, rowHeight);
-        place(pinnedHint, pageLeft, showingInstalledApps_ ? toolbar + rowHeight + 2 : pinnedListTop - 27, pageWidth, 20);
+        place(pinnedHint, pageLeft, showingInstalledApps_ ? toolbar + rowHeight + 8 : 8, pageWidth, 26);
         for (const int id : {backToPinnedApps, scanSource, installedAppSearchLabel, installedAppSearch, pinInstalledApp}) {
             ShowWindow(Control(window, id), showingInstalledApps_ ? SW_SHOW : SW_HIDE);
         }
@@ -1003,19 +1094,19 @@ void App::LayoutSettings(HWND window) {
     }
     case 7: {
         constexpr int downloadWidth = 152;
-        place(quickTry, pageRight - 108, headerActionTop, 108, rowHeight);
-        switchRow(quickEnable, searchShortcut.top + 8);
+        headerButton(quickTry, 108);
+        switchRow(quickEnable, searchShortcut.top + 4);
         shortcutRow(quickHotkeyLabel, quickHotkeyValue, quickChange, searchShortcut.top + 42);
-        switchRow(quickDoubleTap, searchShortcut.top + 75);
+        switchRow(quickDoubleTap, searchShortcut.top + 80);
         place(quickLayoutLabel, contentLeft, searchAppearance.top + 8, contentWidth - controlWidth - 8, rowHeight);
         choices(quickVertical, 2, searchAppearance.top + 8);
-        place(quickLayoutHint, contentLeft, searchAppearance.top + 36, contentWidth, 17);
-        sliderRow(quickWidthLabel, quickWidthTrack, quickWidthValue, searchAppearance.top + 60);
-        place(quickThemeLabel, contentLeft, searchAppearance.top + 100, contentWidth - controlWidth - 8, rowHeight);
+        place(quickLayoutHint, contentLeft, searchAppearance.top + 38, contentWidth, 17);
+        sliderRow(quickWidthLabel, quickWidthTrack, quickWidthValue, searchAppearance.top + 66);
+        place(quickThemeLabel, contentLeft, searchAppearance.top + 109, contentWidth - controlWidth - 8, rowHeight);
         const int themeSide = (controlWidth - std::min(controlWidth / 2, 110)) / 2;
-        place(quickThemeSystem, controlLeft, searchAppearance.top + 100, controlWidth - 2 * themeSide, rowHeight);
-        place(quickThemeLight, right - 2 * themeSide, searchAppearance.top + 100, themeSide, rowHeight);
-        place(quickThemeDark, right - themeSide, searchAppearance.top + 100, themeSide, rowHeight);
+        place(quickThemeSystem, controlLeft, searchAppearance.top + 109, controlWidth - 2 * themeSide, rowHeight);
+        place(quickThemeLight, right - 2 * themeSide, searchAppearance.top + 109, themeSide, rowHeight);
+        place(quickThemeDark, right - themeSide, searchAppearance.top + 109, themeSide, rowHeight);
         place(firstSectionLabel, pageLeft, searchSources.top - 26, 118, 22);
         place(quickStatus, pageLeft + 124, searchSources.top - 26, pageWidth - 124, 22);
         place(quickFolderPath, contentLeft, searchSources.top + 7, contentWidth, 22);
@@ -1024,16 +1115,16 @@ void App::LayoutSettings(HWND window) {
         place(quickFolder, contentLeft, searchSources.top + 32, folderWidth, rowHeight);
         place(quickClearFolder, contentLeft + folderWidth + 8, searchSources.top + 32, clearWidth, rowHeight);
         place(quickRefresh, right - 116, searchSources.top + 32, 116, rowHeight);
-        place(quickFileHint, contentLeft, searchSources.top + 72, contentWidth - downloadWidth - 12, 34);
+        place(quickFileHint, contentLeft, searchSources.top + 76, contentWidth - downloadWidth - 12, 34);
         place(quickDownloadEverything, right - downloadWidth, searchSources.top + 74, downloadWidth, rowHeight);
         break;
     }
     case 8:
         heading(firstSectionLabel, clipboardShortcut);
-        place(clipboardTry, pageRight - 132, headerActionTop, 132, rowHeight);
-        switchRow(clipboardEnable, clipboardShortcut.top + 8);
-        shortcutRow(clipboardHotkeyLabel, clipboardHotkeyValue, clipboardChange, clipboardShortcut.top + 54);
-        switchRow(clipboardDoubleTap, clipboardShortcut.top + 87);
+        headerButton(clipboardTry, 132);
+        switchRow(clipboardEnable, clipboardShortcut.top + 6);
+        shortcutRow(clipboardHotkeyLabel, clipboardHotkeyValue, clipboardChange, clipboardShortcut.top + 48);
+        switchRow(clipboardDoubleTap, clipboardShortcut.top + 90);
         heading(clipboardDirectoryLabel, clipboardStorage);
         place(clipboardDirectoryValue, contentLeft, clipboardStorage.top + 10, contentWidth, rowHeight);
         place(clipboardSettingsHint, contentLeft, clipboardStorage.top + 59, contentWidth - 154, 50);
@@ -1041,7 +1132,26 @@ void App::LayoutSettings(HWND window) {
         place(clipboardStatus, contentLeft, clipboardStorage.bottom + 12, contentWidth, 38);
         break;
     }
+    place(pageTitle, pageLeft, 0, titleRight - pageLeft, caption);
     place(feedbackText, pageLeft, contentHeight - 26, pageWidth, 22);
+    if (deferredWindow) EndDeferWindowPos(deferredWindow);
+    if (deferredViewport) EndDeferWindowPos(deferredViewport);
+    if (settingsScrollLimit_) {
+        if (!scrolledBackground) RedrawWindow(viewport, nullptr, nullptr, RDW_INVALIDATE);
+        RECT viewportBounds{};
+        GetClientRect(viewport, &viewportBounds);
+        for (const HWND control : settingsPageControls_) {
+            if (GetParent(control) != viewport || !IsWindowVisible(control)) continue;
+            RECT bounds{};
+            if (!GetWindowRect(control, &bounds)) continue;
+            MapWindowPoints(nullptr, viewport, reinterpret_cast<POINT*>(&bounds), 2);
+            RECT visible{};
+            if (IntersectRect(&visible, &bounds, &viewportBounds)) InvalidateRect(control, nullptr, FALSE);
+        }
+    } else {
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
+    InvalidateRect(bar, nullptr, FALSE);
 }
 
 LRESULT CALLBACK App::SettingsViewportProc(HWND viewport, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data) {
@@ -1054,10 +1164,17 @@ LRESULT CALLBACK App::SettingsViewportProc(HWND viewport, UINT message, WPARAM w
         const HDC dc = message == WM_PAINT ? BeginPaint(viewport, &paint) : reinterpret_cast<HDC>(wparam);
         RECT client{};
         GetClientRect(viewport, &client);
+        RECT update = message == WM_PAINT ? paint.rcPaint : client;
+        POINT clipPoints[]{ {update.left, update.top}, {update.right, update.bottom} };
+        MapWindowPoints(viewport, panel, clipPoints, 2);
+        const float scale = static_cast<float>(GetDpiForWindow(panel)) / 96;
+        const Rect clip{
+            clipPoints[0].x / scale, clipPoints[0].y / scale,
+            clipPoints[1].x / scale, clipPoints[1].y / scale};
         {
             glass::Canvas canvas(dc, client, GetDpiForWindow(panel));
             canvas.Translate(-static_cast<float>(settingsTheme::sidebarWidth), -static_cast<float>(settingsTheme::captionHeight));
-            reinterpret_cast<App*>(data)->PaintSettingsBackground(canvas, panel);
+            reinterpret_cast<App*>(data)->PaintSettingsBackground(canvas, panel, &clip);
         }
         if (message == WM_PAINT) EndPaint(viewport, &paint);
         return 0;
@@ -1074,12 +1191,75 @@ LRESULT CALLBACK App::SettingsViewportProc(HWND viewport, UINT message, WPARAM w
 void App::ScrollSettings(HWND window, int position) {
     position = std::clamp(position, 0, settingsScrollLimit_);
     if (position == settingsScroll_) return;
+    const int previousPosition = settingsScroll_;
     settingsScroll_ = position;
-    LayoutSettings(window);
-    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    const HWND viewport = GetDlgItem(window, settingsViewport);
+    const HWND bar = Control(window, settingsScrollBar);
+    if (!viewport || !bar) {
+        LayoutSettings(window, previousPosition);
+        return;
+    }
+
+    const int pixelDelta = Pixel(window, settingsScroll_) - Pixel(window, previousPosition);
+    bool scrolledBackground = false;
+    if (pixelDelta) {
+        scrolledBackground = ScrollWindowEx(viewport, 0, -pixelDelta, nullptr, nullptr, nullptr, nullptr,
+            SW_SCROLLCHILDREN | SW_INVALIDATE) != ERROR;
+    }
+
+    // Scrolling only changes the vertical offset. Repositioning every control
+    // here is expensive, especially when Windows has recorded many tray rows.
+    // ScrollWindowEx already moves the child windows as a single operation.
+    SetScrollPos(bar, SB_CTL, settingsScroll_, TRUE);
+
+    RECT viewportBounds{};
+    GetClientRect(viewport, &viewportBounds);
+    const int dpi = static_cast<int>(GetDpiForWindow(window));
+    const int viewportHeight = MulDiv(viewportBounds.bottom, 96, dpi);
+    const int visibleTop = settingsScroll_;
+    const int visibleBottom = settingsScroll_ + viewportHeight;
+    for (const HWND control : settingsPageControls_) {
+        if (GetParent(control) != viewport || !IsWindowVisible(control)) continue;
+        const int id = GetDlgCtrlID(control);
+        if (IsStatusTrayRow(id)) continue;
+        RECT bounds{};
+        if (!GetWindowRect(control, &bounds)) continue;
+        MapWindowPoints(nullptr, viewport, reinterpret_cast<POINT*>(&bounds), 2);
+        if (bounds.bottom > 0 && bounds.top < viewportBounds.bottom) InvalidateRect(control, nullptr, FALSE);
+    }
+    if (settingsPage_ == 2 && !settingsTrayIcons_.empty()) {
+        const int trayFirst = statusTrayTop + 8;
+        const int firstIndex = std::clamp((visibleTop - trayFirst) / statusTrayRowHeight, 0,
+            static_cast<int>(settingsTrayIcons_.size()) - 1);
+        const int lastIndex = std::clamp((visibleBottom - trayFirst + statusTrayRowHeight - 1) / statusTrayRowHeight, 0,
+            static_cast<int>(settingsTrayIcons_.size()));
+        for (int index = firstIndex; index < lastIndex; ++index) {
+            const HWND control = Control(window, statusTrayIconFirst + index);
+            if (control && GetParent(control) == viewport && IsWindowVisible(control)) InvalidateRect(control, nullptr, FALSE);
+        }
+    }
+    if (!scrolledBackground) RedrawWindow(viewport, nullptr, nullptr, RDW_INVALIDATE);
+    InvalidateRect(bar, nullptr, FALSE);
 }
 
 bool App::TranslateSettingsMessage(MSG& message) {
+    if (message.message == WM_KEYDOWN && message.wParam == VK_TAB) {
+        SendMessageW(settingsWindow_, WM_CHANGEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS), 0);
+    }
+    if (message.message == WM_LBUTTONDOWN && showingInstalledApps_) {
+        const HWND search = Control(settingsWindow_, installedAppSearch);
+        if (message.hwnd == GetParent(search)) {
+            RECT field{};
+            GetWindowRect(search, &field);
+            field.left -= Pixel(settingsWindow_, appSearchLeading);
+            field.right += Pixel(settingsWindow_, appSearchTrailing);
+            InflateRect(&field, 0, Pixel(settingsWindow_, appSearchVertical));
+            if (PtInRect(&field, message.pt)) {
+                SetFocus(search);
+                return true;
+            }
+        }
+    }
     if (message.message == WM_MOUSEWHEEL && settingsScrollLimit_) {
         const HWND underPointer = WindowFromPoint(message.pt);
         if (underPointer && (underPointer == settingsWindow_ || IsChild(settingsWindow_, underPointer)) &&
@@ -1120,16 +1300,16 @@ void App::PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect
             clip->bottom >= bounds.top - 1 && clip->top <= bounds.bottom + 1);
     };
     canvas.Clear(glass::Color(settingsTheme::panelBackground));
-    const auto nav = settingsTheme::SettingsNavigation();
+    const auto colors = settingsTheme::SettingsColors();
     if (!clip || clip->left < sidebar) {
-        canvas.Fill(D2D1::RectF(0, 0, sidebar, height), glass::Color(nav.background));
-        canvas.Line(settingsTheme::navigationInset, caption - 0.5f, sidebar - settingsTheme::navigationInset,
-            caption - 0.5f, glass::Color(nav.muted, 0.35f));
+        canvas.Fill(D2D1::RectF(0, 0, sidebar, height), glass::Color(colors.sidebar));
+        canvas.Line(sidebar - 0.5f, 0, sidebar - 0.5f, height, border);
         if (height - caption >= navigationRows[std::size(navigationRows) - 1] + settingsTheme::navigationHeight) {
             for (const auto& group : navigationGroups) {
-                const auto bounds = D2D1::RectF(settingsTheme::navigationInset + 12.0f, caption + group.top,
-                    sidebar - settingsTheme::navigationInset, caption + group.top + 18.0f);
-                if (intersects(bounds)) canvas.Text(chinese ? group.chinese : group.english, bounds, glass::Color(nav.muted), glass::Font::Section);
+                const float top = caption + navigationRows[group.firstRow] - 26;
+                const auto bounds = D2D1::RectF(settingsTheme::navigationInset + 12.0f, top,
+                    sidebar - settingsTheme::navigationInset, top + 20);
+                if (intersects(bounds)) canvas.Text(chinese ? group.chinese : group.english, bounds, glass::Color(colors.secondary), glass::Font::Section);
             }
         }
     }
@@ -1146,12 +1326,18 @@ void App::PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect
         }
     };
     switch (settingsPage_) {
-    case 0:
-        drawGroup(dockControls, {46, 91});
-        drawGroup(dockSystem, {28, 56, 84, 112, 140});
+    case 0: {
+        drawGroup(dockControls, {44, 86});
+        drawGroup(dockFeatures, {41});
+        const float middle = (pageLeft + pageRight) / 2;
+        canvas.Line(middle, pageTop + dockFeatures.top + 10, middle, pageTop + dockFeatures.top + 32, border);
+        break;
+    }
+    case 3:
+        drawGroup(dockSystemPage, {52});
         break;
     case 1:
-        drawGroup(appearanceSurface, {43});
+        drawGroup(appearanceSurface, {54});
         drawGroup(appearanceMetrics);
         drawGroup(appearanceLanguage);
         break;
@@ -1166,33 +1352,45 @@ void App::PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect
         break;
     case 5:
         drawGroup(behaviorDisplay, {46, 123});
-        drawGroup(behaviorSystem, {32});
-        drawGroup(behaviorShortcut, {34});
+        drawGroup(behaviorSystem, {38});
+        drawGroup(behaviorShortcut, {38});
         break;
     case 6: {
+        if (showingInstalledApps_) {
+            const auto field = D2D1::RectF(pageLeft + appSearchInset + 1, pageTop + appSearch.top + 1,
+                pageRight - 1, pageTop + appSearch.bottom - 1);
+            if (intersects(field)) {
+                const bool focused = GetFocus() == Control(window, installedAppSearch);
+                const auto focusColor = settingsTheme::highContrast ? colors.ink : colors.accent;
+                canvas.Round(field, 6, glass::Color(settingsTheme::panelCard));
+                canvas.Rim(field, 6, glass::Color(focused ? focusColor : settingsTheme::panelControlBorder), focused ? 1.5f : 1);
+                DrawNavigationSymbol(canvas, 7, field.left + 9, field.top + 5, glass::Color(colors.secondary));
+            }
+        }
         const float top = pageTop + (showingInstalledApps_ ? scannedListTop : pinnedListTop);
         const auto bounds = D2D1::RectF(pageLeft + 0.5f, top - 0.5f, pageRight - 0.5f, pageTop + appListBottom + 0.5f);
         if (intersects(bounds)) canvas.Rim(bounds, 2, border);
         break;
     }
     case 7:
-        drawGroup(searchShortcut, {39, 72});
-        drawGroup(searchAppearance, {56, 94});
+        drawGroup(searchShortcut, {38, 76});
+        drawGroup(searchAppearance, {60, 102});
         drawGroup(searchSources, {70});
         break;
     case 8:
-        drawGroup(clipboardShortcut, {45, 84});
+        drawGroup(clipboardShortcut, {42, 84});
         drawGroup(clipboardStorage, {45});
         break;
     }
     if (!clip || clip->top < caption) {
         // Cover rows scrolled behind the fixed, draggable caption.
         canvas.Fill(D2D1::RectF(sidebar, 0, width, caption), glass::Color(settingsTheme::panelBackground));
-        const auto title = D2D1::RectF(51, 0, sidebar - 8, caption);
+        if (settingsScrollLimit_) canvas.Line(sidebar, caption - 0.5f, width, caption - 0.5f, border);
+        const auto title = D2D1::RectF(54, 0, sidebar - 8, caption);
         if (intersects(title)) {
-            canvas.Text(Texts(language_).menuBrand, title, glass::Color(nav.text), glass::Font::Title);
-            canvas.Text(chinese ? L"设置" : L"Settings", D2D1::RectF(111, 1, sidebar - 8, caption),
-                glass::Color(nav.muted), glass::Font::Section);
+            canvas.Text(Texts(language_).menuBrand, title, glass::Color(colors.ink), glass::Font::Title);
+            canvas.Text(chinese ? L"设置" : L"Settings", D2D1::RectF(115, 2, sidebar - 8, caption),
+                glass::Color(colors.secondary), glass::Font::Section);
         }
     }
 }
@@ -1230,12 +1428,18 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
         static_cast<float>(origin.x) / scale + width, static_cast<float>(origin.y) / scale + height};
     PaintSettingsBackground(canvas, window, &clip);
     canvas.Translate(0, 0);
-    const bool disabled = (item.state & ODS_DISABLED) != 0;
+    // Owner-drawn statics may report ODS_DISABLED even for enabled labels.
+    const bool disabled = !IsWindowEnabled(control);
     const bool pressed = (item.state & ODS_SELECTED) != 0;
-    const bool hovered = glass::Hovered(control);
+    const bool hovered = !disabled && glass::Hovered(control);
     const bool focused = (item.state & ODS_FOCUS) && !(item.state & ODS_NOFOCUSRECT);
-    const auto text = glass::Color(disabled ? settingsTheme::muted : settingsTheme::text);
-    const auto accent = glass::Color(settingsTheme::accent);
+    const auto colors = settingsTheme::SettingsColors();
+    const auto text = glass::Color(disabled ? colors.secondary : colors.ink);
+    const auto secondary = glass::Color(colors.secondary);
+    const auto accent = glass::Color(colors.accent);
+    const auto tint = glass::Color(colors.tint);
+    const auto railFill = glass::Color(colors.rail);
+    const auto focus = settingsTheme::highContrast ? text : accent;
     const auto border = glass::Color(settingsTheme::panelControlBorder);
     const auto hover = glass::Color(settingsTheme::panelHover);
     const auto pressedFill = glass::Color(settingsTheme::panelPressed);
@@ -1248,7 +1452,7 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
         const auto danger = glass::Color(settingsTheme::danger);
         const auto icon = active ? (settingsTheme::highContrast ? glass::Color(settingsTheme::panelSelectedText) : danger) : text;
         if (active) canvas.Round(bounds, 7, settingsTheme::highContrast ? accent : glass::Alpha(danger, pressed ? 0.18f : 0.10f));
-        if (focused) canvas.Rim(D2D1::RectF(3, 3, width - 3, height - 3), 5, settingsTheme::focusRing, 1.5f);
+        if (focused) canvas.Rim(D2D1::RectF(3, 3, width - 3, height - 3), 5, focus, 1.5f);
         const float centerX = width * 0.5f, centerY = height * 0.5f;
         constexpr float arm = 4.5f;
         canvas.Line(centerX - arm, centerY - arm, centerX + arm, centerY + arm, icon, 1.5f);
@@ -1262,23 +1466,34 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
         const bool value = id == sizeValue || id == opacityValue || id == borderOpacityValue || id == radiusValue || id == quickWidthValue || id == statusOpacityValue;
         const bool shortcut = id == quickHotkeyValue || id == clipboardHotkeyValue || id == dockWakeHotkeyValue;
         const bool section = id == systemItemsLabel || id == clipboardDirectoryLabel || id == firstSectionLabel ||
-            id == secondSectionLabel || id == dockWakeSectionLabel || id == statusTraySection;
+            id == secondSectionLabel || id == dockClockSectionLabel || id == dockWakeSectionLabel || id == statusTraySection;
+        if (id == aboutText) {
+            const auto firstLine = label.find(L"\r\n");
+            if (firstLine != std::wstring::npos) {
+                canvas.Text(label.substr(0, firstLine), D2D1::RectF(0, 0, width, 26), text, glass::Font::Title);
+                canvas.Text(label.substr(firstLine + 2), D2D1::RectF(0, 30, width, height), secondary,
+                    glass::Font::Body, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                return;
+            }
+        }
         if (value && settingsPage_ == 1 && width > 80) {
-            canvas.Text(label, bounds, glass::Color(settingsTheme::text), glass::Font::Title);
+            canvas.Text(label, bounds, settingsTheme::highContrast ? text : accent, glass::Font::Heading);
             return;
         }
         if (shortcut || value) {
             const auto field = D2D1::RectF(1, 3, width - 1, height - 3);
-            canvas.Round(field, 5, glass::Color(settingsTheme::panelSidebar));
-            if (shortcut || settingsTheme::highContrast) canvas.Rim(field, 5, border);
+            const bool highlighted = value && !disabled && !settingsTheme::highContrast;
+            canvas.Round(field, 6, highlighted ? tint : railFill);
+            if (shortcut || settingsTheme::highContrast) canvas.Rim(field, 6, border);
+            canvas.Text(label, bounds, highlighted ? accent : text, glass::Font::Section, DWRITE_TEXT_ALIGNMENT_CENTER);
+            return;
         }
         canvas.Text(label, D2D1::RectF(0, 0, width, height),
-            glass::Color(muted ? settingsTheme::muted : settingsTheme::text),
-            id == pageTitle ? glass::Font::Heading : section || value || shortcut ? glass::Font::Section :
+            muted ? secondary : text,
+            id == pageTitle ? glass::Font::Heading : section ? glass::Font::Emphasis :
                 muted ? glass::Font::Detail : glass::Font::Body,
-            value || shortcut ? DWRITE_TEXT_ALIGNMENT_CENTER :
-                id == quickStatus || id == dockWakeStatus ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING,
-            id == aboutText || id == followMouseMonitorHint || id == feedbackText || id == quickFileHint || id == updateStatusText ||
+            id == quickStatus || id == dockWakeStatus ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING,
+            id == followMouseMonitorHint || id == feedbackText || id == quickFileHint || id == updateStatusText ||
                 id == clipboardSettingsHint || id == clipboardStatus || id == statusTrayHint || id == statusTrayEmpty);
         return;
     }
@@ -1288,14 +1503,15 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
         const float x = static_cast<float>(thumb.left + thumb.right) / (2 * scale);
         const float y = static_cast<float>(thumb.top + thumb.bottom) / (2 * scale);
         canvas.Round(D2D1::RectF(left, y - 2, right, y + 2), 2, track);
-        canvas.Round(D2D1::RectF(left, y - 2, std::max(left, x), y + 2), 2, accent);
+        const auto sliderInk = disabled ? glass::Color(colors.switchOff) : accent;
+        canvas.Round(D2D1::RectF(left, y - 2, std::max(left, x), y + 2), 2, sliderInk);
         if (!settingsTheme::highContrast) {
-            canvas.Circle(x, y + 0.8f, 8, glass::Color(RGB(0, 0, 0), 0.15f));
+            canvas.Circle(x, y + 1, 8.5f, glass::Alpha(text, 0.14f));
         }
         canvas.Circle(x, y, 8, knob);
         canvas.Rim(D2D1::RectF(x - 8, y - 8, x + 8, y + 8), 8, settingsTheme::highContrast ? text : border);
-        canvas.Circle(x, y, hovered ? 5.5f : 4.5f, accent);
-        if (focused) canvas.Rim(D2D1::RectF(x - 11, y - 11, x + 11, y + 11), 11, settingsTheme::focusRing, 1.5f);
+        canvas.Circle(x, y, hovered ? 6.0f : 5.0f, sliderInk);
+        if (focused) canvas.Rim(D2D1::RectF(x - 10, y - 10, x + 10, y + 10), 10, focus, 1.5f);
         return;
     }
     if (toggle) {
@@ -1314,29 +1530,33 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
                 checked ? strings.statusBarTrayShown : strings.statusBarTrayHidden;
             if (icon.image) canvas.Image(*icon.image, D2D1::RectF(0, height / 2 - 11, 22, height / 2 + 11));
             canvas.Text(label, D2D1::RectF(36, 4, left - 12, 27), text, glass::Font::Emphasis);
-            canvas.Text(detail, D2D1::RectF(36, 28, left - 12, height - 4), glass::Color(settingsTheme::muted), glass::Font::Detail);
+            canvas.Text(detail, D2D1::RectF(36, 28, left - 12, height - 4), secondary, glass::Font::Detail);
             if (index + 1 < settingsTrayIcons_.size())
                 canvas.Line(36, height - 0.5f, width, height - 0.5f, glass::Color(settingsTheme::panelBorder));
         } else canvas.Text(label, D2D1::RectF(0, 0, left - 12, height), text);
         const auto body = D2D1::RectF(left, top, right, top + switchHeight);
-        const auto offInk = glass::Color(settingsTheme::muted);
-        const auto green = glass::Color(settingsTheme::toggleGreen);
-        canvas.Round(body, switchHeight * 0.5f, disabled ? track : checked ? (settingsTheme::highContrast ? accent : green) : pressed ? pressedFill : card);
+        const auto offInk = settingsTheme::highContrast ? text : glass::Color(colors.switchOff);
+        const auto fill = checked ? accent : pressed ? pressedFill : railFill;
+        canvas.Round(body, switchHeight * 0.5f, disabled && !settingsTheme::highContrast ? track : fill);
         if (!checked) canvas.Rim(body, switchHeight * 0.5f, hovered ? text : offInk);
-        const float radius = pressed ? 7.5f : 6.8f;
+        const float radius = pressed ? 6.0f : hovered ? 8.0f : 7.0f;
         const float x = checked ? right - switchHeight * 0.5f : left + switchHeight * 0.5f;
-        if (!disabled && !settingsTheme::highContrast) {
-            canvas.Circle(x, height * 0.5f + 0.8f, radius, glass::Color(RGB(0, 0, 0), 0.16f));
-        }
-        canvas.Circle(x, height * 0.5f, radius, checked && !disabled ? knob : (disabled ? offInk : knob));
+        const auto thumbColor = checked || (pressed && settingsTheme::highContrast) ? knob : secondary;
+        canvas.Circle(x, height * 0.5f, radius, disabled ? offInk : thumbColor);
         if (focused) canvas.Rim(D2D1::RectF(left - 2, top - 2, right + 2, top + switchHeight + 2),
-            switchHeight * 0.5f + 2, settingsTheme::focusRing, 1.5f);
+            switchHeight * 0.5f + 2, focus, 1.5f);
         return;
     }
     if (id == colorCombo || id == statusColorCombo || id == monitorCombo) {
-        canvas.Round(bounds, 6, disabled ? glass::Color(settingsTheme::panelSidebar) : pressed ? pressedFill : hovered ? hover : card);
-        canvas.Rim(bounds, 6, focused ? settingsTheme::focusRing : border);
-        canvas.Text(label, D2D1::RectF(12, 0, width - 34, height), text);
+        canvas.Round(bounds, 6, disabled ? railFill : pressed ? pressedFill : hovered ? hover : card);
+        canvas.Rim(bounds, 6, focused ? focus : border, focused ? 1.5f : 1.0f);
+        const bool color = id == colorCombo || id == statusColorCombo;
+        if (color) {
+            const auto swatch = D2D1::RectF(10, height / 2 - 7, 24, height / 2 + 7);
+            canvas.Round(swatch, 4, glass::Color(id == colorCombo ? appearance_.background : statusBarAppearance_.background));
+            canvas.Rim(swatch, 4, border);
+        }
+        canvas.Text(label, D2D1::RectF(color ? 32.0f : 12.0f, 0, width - 34, height), text);
         canvas.Line(width - 22, height * 0.5f - 2, width - 18, height * 0.5f + 2, text, 1.5f);
         canvas.Line(width - 18, height * 0.5f + 2, width - 14, height * 0.5f - 2, text, 1.5f);
         return;
@@ -1349,50 +1569,70 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
     const bool clockWeekday = id == dockClockWeekdayShort || id == dockClockWeekdayFull;
     const bool selectedLayout = id == (searchHorizontal_ ? quickHorizontal : quickVertical);
     const bool searchTheme = id >= quickThemeSystem && id <= quickThemeDark;
+    const int activeNavigationPage = settingsPage_ == 3 || settingsPage_ == 6 ? 0 : settingsPage_;
     const bool selected = (statusMaterial && id - statusMaterialSolid == static_cast<int>(statusBarAppearance_.material)) ||
         selectedLayout || (searchTheme && id - quickThemeSystem == static_cast<int>(searchTheme_)) ||
         id == (dockClockOnLeft_ ? dockClockLeft : dockClockRight) ||
         id == (dockClockFullWeekday_ ? dockClockWeekdayFull : dockClockWeekdayShort) ||
-        (material ? id - materialSolid == static_cast<int>(appearance_.material) : tab ? id - tabDock == settingsPage_ : language &&
+        (material ? id - materialSolid == static_cast<int>(appearance_.material) : tab ? id - tabDock == activeNavigationPage : language &&
         ((id == languageEnglish && language_ == Language::English) || (id == languageChinese && language_ == Language::Chinese)));
     const bool segmented = language || material || statusMaterial || searchTheme || clockPlacement || clockWeekday || id == quickVertical || id == quickHorizontal;
     const bool primary = !disabled && (id == addAppsButton || id == pinInstalledApp || id == quickTry || id == clipboardTry);
     constexpr float radius = 7;
     if (tab) {
-        const auto nav = settingsTheme::SettingsNavigation();
-        if (selected || hovered || pressed) canvas.Round(bounds, radius, glass::Color(pressed ? nav.pressed : selected ? nav.selection : nav.hover));
-        const auto labelColor = glass::Color(selected || pressed ? nav.selectedText : nav.text);
-        if (selected && settingsTheme::highContrast) {
-            canvas.Round(D2D1::RectF(2, height * 0.3f, 5, height * 0.7f), 1.5f, labelColor);
+        const bool active = selected || pressed;
+        if (active) {
+            canvas.Round(bounds, radius, settingsTheme::highContrast ? accent : pressed ? tint : card);
+        } else if (hovered) {
+            canvas.Round(bounds, radius, glass::Alpha(card, 0.6f));
         }
-        DrawNavigationSymbol(canvas, id - tabDock, 14, (height - 18) * 0.5f, labelColor);
+        const auto activeInk = settingsTheme::highContrast ? knob : accent;
+        const auto labelColor = active ? activeInk : text;
+        if (selected) canvas.Round(D2D1::RectF(1, height * 0.28f, 4, height * 0.72f), 1.5f, activeInk);
+        DrawNavigationSymbol(canvas, id - tabDock, 13, (height - 18) * 0.5f, active ? activeInk : secondary);
         canvas.Text(label, D2D1::RectF(40, 0, width - 6, height), labelColor,
-            glass::Font::Body);
+            selected ? glass::Font::Emphasis : glass::Font::Body);
         if (focused) canvas.Rim(D2D1::RectF(2, 2, width - 2, height - 2), radius, labelColor, 1.5f);
+        return;
+    }
+    if (id == dockPinnedButton || id == dockSystemButton) {
+        const float center = height * 0.5f;
+        const auto body = D2D1::RectF(0.5f, 0.5f, width - 0.5f, height - 0.5f);
+        const auto ink = settingsTheme::highContrast && pressed ? knob : text;
+        const auto iconInk = settingsTheme::highContrast ? ink : accent;
+        canvas.Round(body, settingsTheme::groupRadius, pressed ? pressedFill : hovered ? tint : card);
+        canvas.Rim(body, settingsTheme::groupRadius, hovered ? accent : glass::Color(settingsTheme::panelBorder));
+        if (!settingsTheme::highContrast) {
+            canvas.Round(D2D1::RectF(13, center - 16, 45, center + 16), 8, hovered ? card : tint);
+        }
+        DrawNavigationSymbol(canvas, id == dockPinnedButton ? 6 : 3, 20, center - 9, iconInk);
+        canvas.Text(label, D2D1::RectF(56, 0, width - 36, height), ink, glass::Font::Emphasis);
+        const float arrow = width - 22;
+        canvas.Line(arrow, center - 4, arrow + 4, center, iconInk, 1.6f);
+        canvas.Line(arrow + 4, center, arrow, center + 4, iconInk, 1.6f);
+        if (focused) canvas.Rim(D2D1::RectF(2, 2, width - 2, height - 2), settingsTheme::groupRadius - 1, focus, 1.5f);
         return;
     }
     if (segmented) {
         const bool first = id == statusMaterialSolid || id == languageEnglish || id == materialSolid || id == quickThemeSystem || id == quickVertical || id == dockClockLeft || id == dockClockWeekdayShort;
         const bool last = id == statusMaterialClear || id == languageChinese || id == materialClear || id == quickThemeDark || id == quickHorizontal || id == dockClockRight || id == dockClockWeekdayFull;
         const auto rail = D2D1::RectF(first ? 0 : -radius, 0, last ? width : width + radius, height);
-        canvas.Round(rail, radius, glass::Color(settingsTheme::panelSidebar));
+        canvas.Round(rail, radius, railFill);
         if (settingsTheme::highContrast) canvas.Rim(rail, radius, border);
         const auto segment = D2D1::RectF(2, 2, width - 2, height - 2);
         if (selected) {
-            if (!settingsTheme::highContrast) {
-                canvas.Round(D2D1::RectF(2, 2.5f, width - 2, height - 1.5f), radius - 2, glass::Color(RGB(0, 0, 0), 0.08f));
-            }
-            canvas.Round(segment, radius - 2, glass::Color(settingsTheme::panelCard));
-            canvas.Rim(segment, radius - 2, settingsTheme::highContrast ? knob : glass::Alpha(border, 0.6f));
+            canvas.Round(segment, radius - 2, settingsTheme::highContrast ? accent : pressed ? tint : card);
+            canvas.Rim(segment, radius - 2, settingsTheme::highContrast ? accent : border);
         } else if (pressed || hovered) {
-            canvas.Round(segment, radius - 2, pressed ? pressedFill : hover);
+            canvas.Round(segment, radius - 2, pressed ? pressedFill : glass::Alpha(card, 0.65f));
         }
-        const auto labelColor = selected ? (settingsTheme::highContrast ? glass::Color(settingsTheme::panelSelectedText) : text) : text;
-        canvas.Text(label, bounds, labelColor, glass::Font::Section, DWRITE_TEXT_ALIGNMENT_CENTER);
+        const bool highlighted = settingsTheme::highContrast && (selected || pressed);
+        const auto labelColor = highlighted ? knob : selected && !disabled ? accent : secondary;
+        canvas.Text(label, bounds, labelColor, selected ? glass::Font::Section : glass::Font::Body, DWRITE_TEXT_ALIGNMENT_CENTER);
     } else {
-        const auto fill = disabled ? glass::Color(settingsTheme::panelSidebar) : primary ? accent : pressed ? pressedFill : hovered ? hover : card;
+        const auto fill = disabled ? railFill : primary ? accent : pressed ? pressedFill : hovered ? hover : card;
         canvas.Round(bounds, radius, fill);
-        if (primary && !settingsTheme::highContrast && (pressed || hovered)) canvas.Round(bounds, radius, glass::Color(RGB(0, 0, 0), pressed ? 0.18f : 0.08f));
+        if (primary && !settingsTheme::highContrast && (pressed || hovered)) canvas.Round(bounds, radius, glass::Alpha(text, pressed ? 0.25f : 0.12f));
         canvas.Rim(bounds, radius, primary ? accent : border);
         const auto labelColor = primary || (pressed && settingsTheme::highContrast) ? knob : text;
         auto labelBounds = bounds;
@@ -1404,7 +1644,8 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
         }
         canvas.Text(label, labelBounds, labelColor, primary ? glass::Font::Section : glass::Font::Body, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
-    if (focused) canvas.Rim(D2D1::RectF(3, 3, width - 3, height - 3), radius - 1, primary ? knob : settingsTheme::focusRing, 1.5f);
+    if (focused) canvas.Rim(D2D1::RectF(3, 3, width - 3, height - 3), radius - 1,
+        primary || (settingsTheme::highContrast && (selected || pressed)) ? knob : focus, 1.5f);
 }
 
 void App::UpdateTraySettings() {
@@ -1633,6 +1874,8 @@ void App::StartInstalledAppScan(const std::filesystem::path& directory) {
     UpdateInstalledApplications();
     LayoutSettings(settingsWindow_);
     UpdateSettingsPage();
+    ScrollSettings(settingsWindow_, 0);
+    SetFocus(Control(settingsWindow_, installedAppSearch));
 }
 
 void App::FinishInstalledAppScan() {
@@ -1829,9 +2072,10 @@ void App::PaintPinnedRow(HWND window, const DRAWITEMSTRUCT& item) {
     const float width = static_cast<float>(item.rcItem.right - item.rcItem.left) / scale;
     const float height = static_cast<float>(item.rcItem.bottom - item.rcItem.top) / scale;
     const bool selected = (item.itemState & ODS_SELECTED) != 0;
-    const auto text = glass::Color(selected && settingsTheme::highContrast ? settingsTheme::panelSelectedText : settingsTheme::text);
-    const auto muted = selected && settingsTheme::highContrast ? text : glass::Color(settingsTheme::muted);
-    if (selected) canvas.Round(D2D1::RectF(0, 1, width, height - 1), 6, glass::Color(settingsTheme::panelSelection));
+    const auto colors = settingsTheme::SettingsColors();
+    const auto text = glass::Color(selected && settingsTheme::highContrast ? settingsTheme::panelSelectedText : colors.ink);
+    const auto muted = selected && settingsTheme::highContrast ? text : glass::Color(colors.secondary);
+    if (selected) canvas.Round(D2D1::RectF(0, 1, width, height - 1), 6, glass::Color(colors.tint));
     else if (item.itemID + 1 < settingsPins_.size()) {
         canvas.Line(48, height - 0.5f, width - 12, height - 0.5f, glass::Color(settingsTheme::panelBorder));
     }
@@ -1854,13 +2098,13 @@ void App::PaintPinnedRow(HWND window, const DRAWITEMSTRUCT& item) {
         const float top = (height - iconSize) * 0.5f;
         canvas.Image(*icon, D2D1::RectF(10, top, 10 + iconSize, top + iconSize));
     } else {
-        const auto symbolColor = selected ? glass::Color(settingsTheme::panelSelectedText) : muted;
+        const auto symbolColor = selected && !settingsTheme::highContrast ? glass::Color(colors.accent) : muted;
         DrawNavigationSymbol(canvas, IsProtectedPin(entry) ? 0 : entry.destination ? 2 : 6, 17, (height - 18) * 0.5f, symbolColor);
     }
     canvas.Text(label, D2D1::RectF(48, 2, width - 12, 22), text, glass::Font::Emphasis);
     canvas.Text(detail, D2D1::RectF(48, 22, width - 12, height - 2), muted, glass::Font::Detail);
     if ((item.itemState & ODS_FOCUS) && !(item.itemState & ODS_NOFOCUSRECT)) {
-        canvas.Rim(D2D1::RectF(1, 2, width - 1, height - 2), 6, settingsTheme::focusRing);
+        canvas.Rim(D2D1::RectF(1, 2, width - 1, height - 2), 6, settingsTheme::highContrast ? text : glass::Color(colors.accent));
     }
 }
 
@@ -1898,6 +2142,10 @@ void App::UpdateSettingsLanguage() {
     set(systemItemsLabel, strings.systemItemsLabel);
     set(showSettingsCheck, strings.showSettingsLabel);
     set(showDesktopCheck, strings.showDesktopLabel);
+    set(dockPinnedButton, strings.pageNames[6]);
+    set(dockSystemButton, strings.systemItemsLabel);
+    set(dockSystemBackButton, language_ == Language::Chinese ? L"返回 Dock" : L"Back to Dock");
+    set(dockPinnedBackButton, language_ == Language::Chinese ? L"返回 Dock" : L"Back to Dock");
     set(showDockClockCheck, strings.showDockClockLabel);
     set(showStatusBarCheck, strings.showStatusBarLabel);
     set(statusTrayCheck, strings.statusBarTrayLabel);
@@ -1918,6 +2166,7 @@ void App::UpdateSettingsLanguage() {
     set(dockClockWeekdayLabel, strings.dockClockWeekdayLabel);
     set(dockClockWeekdayShort, strings.dockClockWeekdayFormats[0]);
     set(dockClockWeekdayFull, strings.dockClockWeekdayFormats[1]);
+    set(dockClockSectionLabel, language_ == Language::Chinese ? L"时钟和状态栏" : L"Clock and status bar");
     set(monitorLabel, strings.monitorLabel);
     set(fullscreenCheck, strings.fullscreenLabel);
     set(showTrayIconCheck, strings.showTrayIconLabel);
@@ -1992,7 +2241,8 @@ void App::UpdateVersionControls() {
 void App::UpdateSettingsPage() {
     if (!settingsWindow_) return;
     const auto& strings = Texts(language_);
-    SetWindowTextW(Control(settingsWindow_, pageTitle), strings.pageNames[settingsPage_]);
+    const wchar_t* title = settingsPage_ == 3 ? strings.systemItemsLabel : strings.pageNames[settingsPage_];
+    SetWindowTextW(Control(settingsWindow_, pageTitle), title);
     if (showingInstalledApps_) {
         const auto source = installedAppScanDirectory_.empty() ? std::wstring(strings.startMenuScanSource) :
             std::wstring(strings.customDirectoryScanSource) + installedAppScanDirectory_.wstring();
@@ -2014,13 +2264,14 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
         return 0;
     case WM_NCHITTEST: {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        RECT close{};
-        if (GetWindowRect(Control(window, IDCANCEL), &close) && PtInRect(&close, point)) return HTCLIENT;
         ScreenToClient(window, &point);
         RECT caption{};
         GetClientRect(window, &caption);
         caption.bottom = Pixel(window, settingsTheme::captionHeight);
-        if (PtInRect(&caption, point)) return HTCAPTION;
+        if (PtInRect(&caption, point)) {
+            const HWND child = ChildWindowFromPointEx(window, point, CWP_SKIPINVISIBLE);
+            return child && child != window && GetDlgCtrlID(child) != pageTitle ? HTCLIENT : HTCAPTION;
+        }
         break;
     }
     case listIconReadyMessage:
@@ -2119,7 +2370,7 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
     case WM_CTLCOLORLISTBOX: {
         const HDC dc = reinterpret_cast<HDC>(wparam);
         SetBkColor(dc, settingsTheme::panelCard);
-        SetTextColor(dc, settingsTheme::text);
+        SetTextColor(dc, settingsTheme::SettingsColors().ink);
         return reinterpret_cast<LRESULT>(settingsBackground_);
     }
     case WM_MEASUREITEM: {
@@ -2263,6 +2514,10 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             catch (...) { searchAppDirectory_ = previous; ApplyQuickSearch(); throw; }
             UpdateQuickSearchSettings(); return 0;
         }
+        if (id == installedAppSearch && (notification == EN_SETFOCUS || notification == EN_KILLFOCUS)) {
+            InvalidateRect(GetParent(reinterpret_cast<HWND>(lparam)), nullptr, FALSE);
+            return 0;
+        }
         if (id == installedAppSearch && notification == EN_CHANGE) {
             KillTimer(window, installedAppSearchTimer);
             if (!SetTimer(window, installedAppSearchTimer, 120, nullptr)) UpdateInstalledApplications();
@@ -2311,6 +2566,19 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
         if (notification != BN_CLICKED) return 0;
         if (id == statusTrayWindows) {
             ShellExecuteW(window, L"open", L"ms-settings:taskbar", nullptr, nullptr, SW_SHOWNORMAL);
+            return 0;
+        }
+        if (id == dockPinnedButton) {
+            SwitchSettingsPage(6);
+            return 0;
+        }
+        if (id == dockSystemButton) {
+            SwitchSettingsPage(3);
+            return 0;
+        }
+        if (id == dockSystemBackButton || id == dockPinnedBackButton) {
+            SwitchSettingsPage(0);
+            SetFocus(Control(window, id == dockSystemBackButton ? dockSystemButton : dockPinnedButton));
             return 0;
         }
         if (IsStatusTrayRow(id)) {
@@ -2453,14 +2721,7 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
         } else if (id >= tabDock && id <= tabClipboard &&
             std::find(std::begin(navigationOrder), std::end(navigationOrder), id - tabDock) != std::end(navigationOrder)) {
             if (settingsPage_ == id - tabDock) return 0;
-            if (settingsDirty_) CommitPanelSettings();
-            DestroySettingsPageControls();
-            settingsScroll_ = settingsWheel_ = 0;
-            settingsPage_ = id - tabDock;
-            CreateSettingsPageControls(window);
-            LayoutSettings(window);
-            UpdateSettingsControls();
-            UpdateSettingsPage();
+            SwitchSettingsPage(id - tabDock);
         } else if (id == autoHideCheck) {
             autoHide_ = SendMessageW(Control(window, autoHideCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
             settingsDirty_ = true;

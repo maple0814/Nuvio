@@ -46,7 +46,13 @@ public static class QuickSearchProbe {
     [DllImport("user32.dll", EntryPoint="SendMessageW")] static extern IntPtr SendRect(IntPtr window, uint message, IntPtr wparam, out Rect rect);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
-    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll", EntryPoint="GetDlgItem")] static extern IntPtr NativeGetDlgItem(IntPtr window, int id);
+    public static IntPtr GetDlgItem(IntPtr window, int id) {
+        var control = NativeGetDlgItem(window, id);
+        if (control != IntPtr.Zero) return control;
+        var viewport = NativeGetDlgItem(window, 367);
+        return viewport == IntPtr.Zero ? IntPtr.Zero : NativeGetDlgItem(viewport, id);
+    }
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);

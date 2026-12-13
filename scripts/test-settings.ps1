@@ -36,6 +36,7 @@ public static class WinDockSettingsProbe {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll", EntryPoint="GetDlgItem")] static extern IntPtr NativeGetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern IntPtr GetNextDlgTabItem(IntPtr panel, IntPtr control, bool previous);
     public static IntPtr GetDlgItem(IntPtr h, int id) {
         IntPtr control = NativeGetDlgItem(h, id);
         return control != IntPtr.Zero ? control : NativeGetDlgItem(NativeGetDlgItem(h, 367), id);
@@ -216,7 +217,7 @@ function Assert-PanelLayout($panel, [string]$stage) {
     [void][WinDockSettingsProbe]::GetClientRect($panel, [ref]$client)
     [void][WinDockSettingsProbe]::GetWindowRect($panel, [ref]$window)
     $scale = [WinDockSettingsProbe]::GetDpiForWindow($panel) / 96.0
-    $captionHeight = 48
+    $captionHeight = 56
     Assert ([Math]::Abs($client.Right / $scale - 752) -le 1 -and [Math]::Abs($client.Bottom / $scale - 520) -le 1) "$stage panel does not have the default 752 x 520 DIP layout."
     $frame = (($window.Right - $window.Left) - $client.Right) / 2
     $frameTop = (($window.Bottom - $window.Top) - $client.Bottom) - $frame
@@ -232,28 +233,50 @@ function Assert-PanelLayout($panel, [string]$stage) {
     $footer = [WinDockSettingsProbe+Rect]::new()
     [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,234), [ref]$title)
     [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,243), [ref]$footer)
-    $previousBottom = 0
-    foreach ($id in @(200,201,202,206,207,208,205,204)) {
+    Assert ($title.Top -eq $captionTop -and [Math]::Abs($title.Bottom - $captionTop - $captionHeight * $scale) -le 1) "$stage title is outside the fixed header."
+    $titlePoint = (([int](($title.Top + $title.Bottom) / 2)) -shl 16) -bor (($title.Left + 8) -band 0xffff)
+    Assert ((Send $panel 0x84 0 $titlePoint).ToInt32() -eq 2) "$stage title is not draggable."
+    $previousBottom = $title.Bottom
+    foreach ($id in @(200,207,208,201,202,205,204)) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
         Assert ($bounds.Right -lt $title.Left -and $bounds.Top -gt $previousBottom) "$stage navigation $id is not stacked in the left sidebar."
+        if ($id -in @(200,201,205)) {
+            Assert ($bounds.Top - $previousBottom -ge 28 * $scale) "$stage navigation $id overlaps its group label."
+        }
         $previousBottom = $bounds.Bottom
     }
     foreach ($id in @(203,240)) {
         Assert ([WinDockSettingsProbe]::GetDlgItem($panel,$id) -eq [IntPtr]::Zero) "$stage still has a redundant navigation or close button ($id)."
+    }
+    $lastNav = [WinDockSettingsProbe]::GetDlgItem($panel,204)
+    # Header actions precede page controls. The status bar switch (387) also appears on Dock, after slider 210.
+    foreach ($id in @(241,257,258,337,357,210,387,318,264,330,353)) {
+        $entry = [WinDockSettingsProbe]::GetDlgItem($panel,$id)
+        if (![WinDockSettingsProbe]::IsWindowEnabled($entry)) { continue }
+        Assert ([WinDockSettingsProbe]::GetNextDlgTabItem($panel,$lastNav,$false) -eq $entry) "$stage Tab skips the first action ($id) after navigation."
+        Assert ([WinDockSettingsProbe]::GetNextDlgTabItem($panel,$entry,$true) -eq $lastNav) "$stage Shift+Tab does not return to navigation."
+        break
     }
     $content = @()
     foreach ($id in [WinDockSettingsProbe]::VisibleControls($panel)) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
         $toggles = @(213,245,248,250,265,280,300,330,353,371,381,383,384,386,387,398,403)
-        $captions = @(200,201,202,204,205,206,207,208,215,216,219,234,241,242,252,253,254,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385,389,390,391,394) + $toggles
+        $captions = @(200,201,202,204,205,206,207,208,215,216,219,234,241,242,252,253,254,255,256,257,258,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385,389,390,391,394) + $toggles
         if ($id -in $captions) {
-            $inset = if ($id -ge 200 -and $id -le 208) { 46 } elseif ($id -in $toggles) { 53 } elseif ($id -in @(219,394)) { 32 } elseif ($id -in @(234,312)) { 0 } else { 2 }
+            $inset = if ($id -ge 200 -and $id -le 208) { 46 } elseif ($id -in $toggles) { 53 } elseif ($id -in @(255,256)) { 92 } elseif ($id -in @(219,394)) { 32 } elseif ($id -in @(234,312)) { 0 } else { 2 }
             $captionWidth = [WinDockSettingsProbe]::CaptionWidth([WinDockSettingsProbe]::GetDlgItem($panel,$id))
             Assert ($captionWidth -le $bounds.Right - $bounds.Left - $inset * $scale) "$stage caption $id is clipped in the compact layout."
         }
         if ($id -lt 210 -or $id -eq 243) { continue }
+        if ($id -in @(241,257,258,316,337,357)) {
+            Assert ($bounds.Top -gt $title.Top -and $bounds.Bottom -lt $title.Bottom -and $bounds.Right -lt $closeBounds.Left) "$stage header button $id crosses the title bar or close button."
+            $point = (([int](($bounds.Top + $bounds.Bottom) / 2)) -shl 16) -bor (($bounds.Left + 8) -band 0xffff)
+            Assert ((Send $panel 0x84 0 $point).ToInt32() -eq 1) "$stage header button $id starts a window drag."
+        } elseif ($id -ne 234) {
+            Assert ($bounds.Top -ge $title.Bottom) "$stage control $id crosses the fixed header."
+        }
         Assert ($bounds.Left -ge $title.Left -and $bounds.Bottom -lt $footer.Top -and $bounds.Right -le $contentRight + 1) "$stage control $id crosses the sidebar, right margin, or footer."
         foreach ($other in $content) {
             $intersects = $bounds.Left -lt $other.bounds.Right -and $bounds.Right -gt $other.bounds.Left -and
@@ -304,9 +327,9 @@ function Assert-SolidPanel($panel, [int]$mode) {
         $top = $image.Height - $client.Bottom - $side
         foreach ($point in @(@(192,84),@(192,416),@(742,84),@(742,416),@(4,70),@(4,416))) {
             $x = [int]($side + $point[0] * $dpi / 96)
-            $y = [int]($top + ($point[1] + 48) * $dpi / 96)
+            $y = [int]($top + ($point[1] + 56) * $dpi / 96)
             $color = $image.GetPixel($x,$y).ToArgb() -band 0xffffff
-            $expected = if ([Windows.Forms.SystemInformation]::HighContrast) { [Drawing.SystemColors]::Window.ToArgb() -band 0xffffff } elseif ($point[0] -eq 4) { 0x1d2839 } else { 0xf5f7fa }
+            $expected = if ([Windows.Forms.SystemInformation]::HighContrast) { [Drawing.SystemColors]::Window.ToArgb() -band 0xffffff } elseif ($point[0] -eq 4) { 0xe8f0f5 } else { 0xf5f7fa }
             Assert ($color -eq $expected) "Dock material $mode changed the solid panel surface at $($point[0]),$($point[1])."
         }
     } finally { $image.Dispose() }
@@ -340,7 +363,7 @@ function Assert-ListIcons($panel, [string]$stage) {
                 for ($dy = 0; $dy -lt $size; $dy++) {
                     for ($dx = 0; $dx -lt $size; $dx++) {
                         $color = $image.GetPixel($x + $dx,$y + $dy).ToArgb() -band 0xffffff
-                        if ($color -notin @(0xffffff,0xe7f1ff)) { [void]$colors.Add($color); $ink++ }
+                        if ($color -notin @(0xffffff,0xdcf1f6)) { [void]$colors.Add($color); $ink++ }
                     }
                 }
                 # A flat app logo can use very few colors; filled icon area
@@ -354,12 +377,23 @@ function Assert-ListIcons($panel, [string]$stage) {
     }
     Assert $ready "$stage list did not render a full app icon in its icon column."
 }
+function Move-MenuSelection($popup, $menu, [int]$key, [int]$row) {
+    Assert ([WinDockSettingsProbe]::PostMessage($popup,0x0100,[IntPtr]::new($key),[IntPtr]::Zero)) 'Could not post menu navigation key.'
+    Wait-DockTestState {
+        $state = [WinDockSettingsProbe]::GetMenuState($menu,$row,0x0400)
+        if ($state -eq [uint32]::MaxValue) { throw "Menu closed before row $row could be selected." }
+        ($state -band 0x0080) -ne 0
+    } "Menu key $key did not select row $row."
+}
 function Open-AppSourceMenu($panel) {
-    [void][WinDockSettingsProbe]::PostMessage([WinDockSettingsProbe]::GetDlgItem($panel,316),0x00f5,[IntPtr]::Zero,[IntPtr]::Zero)
+    $button = [WinDockSettingsProbe]::GetDlgItem($panel,316)
+    Assert ([WinDockSettingsProbe]::IsWindowVisible($button)) 'Add apps button is missing or hidden.'
+    Wait-DockTestState { [WinDockSettingsProbe]::IsWindowEnabled($button) } 'Add apps button remained disabled after scanning.'
+    Assert ([WinDockSettingsProbe]::PostMessage($button,0x00f5,[IntPtr]::Zero,[IntPtr]::Zero)) 'Could not click Add apps.'
     foreach ($attempt in 1..50) {
         Start-Sleep -Milliseconds 50
         $popup = [WinDockSettingsProbe]::Find($process.Id,'#32768')
-        if ($popup -ne [IntPtr]::Zero) {
+        if ([WinDockSettingsProbe]::IsWindowVisible($popup)) {
             $menu = Send $popup 0x01e1
             Assert ([WinDockSettingsProbe]::GetMenuItemCount($menu) -eq 2) 'Add apps must offer exactly two scan sources.'
             $language = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock','Language',0,$config)
@@ -381,12 +415,18 @@ function Open-AppSourceMenu($panel) {
 }
 function Select-AppSource($panel,[int]$row) {
     $popup = Open-AppSourceMenu $panel
+    $menu = Send $popup 0x01e1
     foreach ($index in 0..$row) {
-        [void][WinDockSettingsProbe]::PostMessage($popup,0x0100,[IntPtr]::new(0x28),[IntPtr]::Zero)
-        Start-Sleep -Milliseconds 50
+        Move-MenuSelection $popup $menu 0x28 $index
     }
     [void][WinDockSettingsProbe]::PostMessage($popup,0x0100,[IntPtr]::new(0x0d),[IntPtr]::Zero)
-    Start-Sleep -Milliseconds 150
+    Wait-DockTestState { ![WinDockSettingsProbe]::IsWindowVisible($popup) } 'Application source menu did not close.'
+    if ($row -eq 0) {
+        Wait-DockTestState {
+            [WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,311)) -and
+                ![WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,271))
+        } 'Settings did not finish switching from pinned apps to scan results.'
+    }
 }
 function Open-ScanDirectoryPicker($panel) {
     Select-AppSource $panel 1
@@ -482,7 +522,8 @@ function Test-CustomDirectoryScan($panel, [string]$language) {
     }
 }
 function Test-InstalledAppScan($panel, [string]$language) {
-    Click $panel 206
+    Click $panel 200
+    Click $panel 255
     $list = [WinDockSettingsProbe]::GetDlgItem($panel,270)
     $originalCount = (Send $list 0x018b).ToInt64()
     $scan = [WinDockSettingsProbe]::GetDlgItem($panel,310)
@@ -554,13 +595,15 @@ function Test-InstalledAppScan($panel, [string]$language) {
     Assert ((Send $list 0x018b).ToInt64() -eq $originalCount) 'Manage pinned apps did not restore the existing pinned list.'
     Select-AppSource $panel 0
     Click $panel 205
-    Click $panel 206
+    Click $panel 200
+    Click $panel 255
     Wait-AppScan $panel
     Assert ((Send ([WinDockSettingsProbe]::GetDlgItem($panel,270)) 0x018b).ToInt64() -eq $originalCount) 'Completing a background scan after a page switch corrupted the pinned list.'
     Select-AppSource $panel 0
     [void](Send $panel 0x0010)
     $panel = Open-Panel
-    Click $panel 206
+    Click $panel 200
+    Click $panel 255
     Assert ((Send ([WinDockSettingsProbe]::GetDlgItem($panel,270)) 0x018b).ToInt64() -eq $originalCount) 'Closing and reopening settings during a scan changed pins.'
     return $panel
 }
@@ -633,9 +676,9 @@ function Read-DockMenu([switch]$ManagePins) {
     foreach ($attempt in 1..40) {
         Start-Sleep -Milliseconds 50
         $popup = [WinDockSettingsProbe]::Find($process.Id, '#32768')
-        if ($popup -ne [IntPtr]::Zero) { break }
+        if ([WinDockSettingsProbe]::IsWindowVisible($popup)) { break }
     }
-    if ($popup -eq [IntPtr]::Zero) { throw 'Dock context menu did not open.' }
+    if (![WinDockSettingsProbe]::IsWindowVisible($popup)) { throw 'Dock context menu did not open.' }
     Assert ([WinDockSettingsProbe]::GetProp($popup, 'WinDock.GlassBackdrop') -eq [IntPtr]::Zero) 'The Dock context menu must be opaque for every Dock material.'
     $menu = [WinDockSettingsProbe]::SendMessage($popup, 0x01e1, [IntPtr]::Zero, [IntPtr]::Zero)
     $labels = [Collections.Generic.List[string]]::new()
@@ -644,13 +687,9 @@ function Read-DockMenu([switch]$ManagePins) {
         [void][WinDockSettingsProbe]::GetMenuString($menu, $index, $label, $label.Capacity, 0x0400)
         if ($label.Length -gt 0) { $labels.Add($label.ToString()) }
     }
-    [void][WinDockSettingsProbe]::PostMessage($popup, 0x0100, [IntPtr]::new(0x28), [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 80
     Assert ($labels.Count -eq 4) 'The global Dock menu should contain exactly four actions.'
-    Assert (([WinDockSettingsProbe]::GetMenuState($menu, 0, 0x0400) -band 0x0080) -ne 0) 'Down did not select the first enabled menu item.'
-    [void][WinDockSettingsProbe]::PostMessage($popup, 0x0100, [IntPtr]::new(0x28), [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 80
-    Assert (([WinDockSettingsProbe]::GetMenuState($menu, 2, 0x0400) -band 0x0080) -ne 0) 'Down did not skip the menu separator.'
+    Move-MenuSelection $popup $menu 0x28 0
+    Move-MenuSelection $popup $menu 0x28 2
     $menuLanguage = if ($labels -contains 'Settings...') { 'en' } else { 'zh' }
     $menuBitmap = Join-Path $outputFolder "context-menu-$menuLanguage.bmp"
     [WinDockSettingsProbe]::Capture($popup, $menuBitmap)
@@ -672,9 +711,7 @@ function Read-DockMenu([switch]$ManagePins) {
     }
     finally { $menuImage.Dispose() }
     if ($ManagePins) {
-        [void][WinDockSettingsProbe]::PostMessage($popup,0x0100,[IntPtr]::new(0x26),[IntPtr]::Zero)
-        Start-Sleep -Milliseconds 80
-        Assert (([WinDockSettingsProbe]::GetMenuState($menu,0,0x0400) -band 0x0080) -ne 0) 'Up did not select Manage pinned apps.'
+        Move-MenuSelection $popup $menu 0x26 0
         [void][WinDockSettingsProbe]::PostMessage($popup,0x0100,[IntPtr]::new(0x0d),[IntPtr]::Zero)
     } else {
         [void][WinDockSettingsProbe]::PostMessage($popup, 0x0100, [IntPtr]::new(0x1b), [IntPtr]::Zero)
@@ -755,6 +792,13 @@ try {
     $expectedClockLabel = if ($saved.Language -eq 1) { '显示 Dock 时钟' } else { 'Show Dock clock' }
     Assert ($clockLabel.ToString() -eq $expectedClockLabel) 'Dock clock label does not match the interface language.'
     Assert ([WinDockSettingsProbe]::GetDlgItem($panel, 249) -eq [IntPtr]::Zero) 'The removed Downloads toggle is still present.'
+    foreach ($id in @(255,256)) {
+        Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel, $id))) "Dock secondary page button $id is missing."
+    }
+    Assert (![WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,248))) 'System item controls must be hidden on the Dock page.'
+    Click $panel 256
+    Assert-PanelLayout $panel 'System items'
+    Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,257))) 'System items page has no Back to Dock button.'
     foreach ($id in @(248,250)) {
         $control = [WinDockSettingsProbe]::GetDlgItem($panel, $id)
         Assert ([WinDockSettingsProbe]::IsWindowVisible($control)) "System item control $id is missing."
@@ -765,13 +809,50 @@ try {
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,243), [ref]$footerBounds)
         Assert ($controlBounds.Bottom -lt $footerBounds.Top) "System item control $id overlaps the footer."
     }
+    Click $panel 257
     $taskbarLabel = [Text.StringBuilder]::new(128)
     [void][WinDockSettingsProbe]::GetWindowText([WinDockSettingsProbe]::GetDlgItem($panel,245), $taskbarLabel, $taskbarLabel.Capacity)
     $expectedTaskbarLabel = if ($saved.Language -eq 1) { '自动隐藏 Windows 任务栏' } else { 'Automatically hide Windows taskbar' }
     Assert ($taskbarLabel.ToString() -eq $expectedTaskbarLabel) 'The taskbar option label does not match the saved language.'
     foreach ($page in @(0,1,2,6,5,4)) {
-        Click $panel (200 + $page)
+        if ($page -eq 6) { Click $panel 200; Click $panel 255 } else { Click $panel (200 + $page) }
         Assert-PanelLayout $panel "Page $page"
+        $scrollBar = [WinDockSettingsProbe]::GetDlgItem($panel,366)
+        $viewport = [WinDockSettingsProbe]::GetDlgItem($panel,367)
+        if ($page -eq 2) {
+            Assert ([WinDockSettingsProbe]::IsWindowVisible($scrollBar) -and [WinDockSettingsProbe]::IsWindowVisible($viewport)) 'The long status bar settings page is missing its scroll viewport or scrollbar.'
+            $scrollControl = [WinDockSettingsProbe]::GetDlgItem($panel,393)
+            $beforeScroll = [WinDockSettingsProbe+Rect]::new()
+            $afterScroll = [WinDockSettingsProbe+Rect]::new()
+            [void][WinDockSettingsProbe]::GetWindowRect($scrollControl,[ref]$beforeScroll)
+            [void](Send $panel 0x0115 1 $scrollBar.ToInt64())
+            [void][WinDockSettingsProbe]::GetWindowRect($scrollControl,[ref]$afterScroll)
+            $scrollScale = [WinDockSettingsProbe]::GetDpiForWindow($panel) / 96.0
+            Assert ([Math]::Abs(($afterScroll.Top - $beforeScroll.Top) + 24 * $scrollScale) -le 1) 'A settings scroll step did not move controls by one line.'
+            [void](Send $panel 0x0115 6 $scrollBar.ToInt64())
+            [void][WinDockSettingsProbe]::GetWindowRect($scrollControl,[ref]$afterScroll)
+            Assert ($afterScroll.Top -eq $beforeScroll.Top) 'Returning to the top did not restore settings control positions.'
+            $bottomControl = [WinDockSettingsProbe]::GetDlgItem($panel,243)
+            $sectionBefore = [WinDockSettingsProbe+Rect]::new()
+            $sectionAfter = [WinDockSettingsProbe+Rect]::new()
+            $viewportBounds = [WinDockSettingsProbe+Rect]::new()
+            [void][WinDockSettingsProbe]::GetWindowRect($bottomControl,[ref]$sectionBefore)
+            [void](Send $panel 0x0115 7 $scrollBar.ToInt64())
+            [void][WinDockSettingsProbe]::GetWindowRect($bottomControl,[ref]$sectionAfter)
+            [void][WinDockSettingsProbe]::GetWindowRect($viewport,[ref]$viewportBounds)
+            $scrolledTitle = [WinDockSettingsProbe+Rect]::new()
+            [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,234),[ref]$scrolledTitle)
+            Assert ($scrolledTitle.Bottom -eq $viewportBounds.Top) 'The status bar page title scrolled away with the content.'
+            Assert ($sectionAfter.Top -lt $sectionBefore.Top -and $sectionAfter.Top -ge $viewportBounds.Top -and
+                $sectionAfter.Bottom -le $viewportBounds.Bottom) "Scrolling to the bottom did not bring the page footer into the viewport. Before $($sectionBefore.Top)-$($sectionBefore.Bottom), after $($sectionAfter.Top)-$($sectionAfter.Bottom), viewport $($viewportBounds.Top)-$($viewportBounds.Bottom)."
+            $scrollImage = Join-Path $outputFolder 'settings-scroll-bottom.bmp'
+            [WinDockSettingsProbe]::Capture($panel,$scrollImage)
+            [void](Send $panel 0x0115 6 $scrollBar.ToInt64())
+            [void][WinDockSettingsProbe]::GetWindowRect($bottomControl,[ref]$sectionAfter)
+            Assert ($sectionAfter.Top -eq $sectionBefore.Top) 'Returning to the top did not restore offscreen settings controls.'
+        } elseif ($page -eq 4) {
+            Assert (![WinDockSettingsProbe]::IsWindowVisible($scrollBar) -and ![WinDockSettingsProbe]::IsWindowVisible($viewport)) 'A short settings page showed its hidden scrollbar or viewport.'
+        }
         Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,241)) -eq ($page -eq 1)) 'Reset appearance must only appear in Appearance.'
         $visible = @(210,211,396,215,233,264,270)[$page]
         Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel, $visible))) "Page $page control is not visible."
@@ -874,7 +955,7 @@ try {
     Assert ($languageLabel.ToString() -eq '中文') 'The language selector label did not follow the selected language.'
     $zhPageTitles = @('Dock','外观','顶部状态栏','语言','帮助与关于','行为','固定应用','快捷搜索','剪贴板')
     foreach ($page in @(0,1,2,6,7,8,5,4)) {
-        Click $panel (200 + $page)
+        if ($page -eq 6) { Click $panel 200; Click $panel 255 } else { Click $panel (200 + $page) }
         Assert-PanelLayout $panel "Chinese page $page"
         Assert-ShortcutControls $panel $page 'zh'
         if ($page -eq 0) {
@@ -911,7 +992,7 @@ try {
     [void][WinDockSettingsProbe]::GetWindowText([WinDockSettingsProbe]::GetDlgItem($panel,234), $pageTitle, $pageTitle.Capacity)
     Assert ($pageTitle.ToString() -eq 'Appearance') 'English did not update the current page.'
     foreach ($page in @(0,1,2,6,7,8,5,4)) {
-        Click $panel (200 + $page)
+        if ($page -eq 6) { Click $panel 200; Click $panel 255 } else { Click $panel (200 + $page) }
         Assert-PanelLayout $panel "English page $page"
         Assert-ShortcutControls $panel $page 'en'
         if ($page -eq 1) { Assert-BorderControl $panel 'en'; Assert-CombinedAppearance $panel }
@@ -925,6 +1006,7 @@ try {
     Test-HelpPage $panel 'en'
     $panel = Test-InstalledAppScan $panel 'en'
     Click $panel 200
+    Click $panel 256
     $systemItemKeys = @('ShowSettingsItem', 'ShowDesktopItem')
     $systemItemControls = @(248,250)
     foreach ($id in $systemItemControls) { Set-Check $panel $id $true }
@@ -950,6 +1032,7 @@ try {
         Assert ($targets[-1] -eq '::{645FF040-5081-101B-9F08-00AA002F954E}') "Recycle Bin moved from the end in combination $mask."
     }
     foreach ($id in $systemItemControls) { Set-Check $panel $id $savedSystemItems[$id] }
+    Click $panel 257
     $taskbarLabel.Clear() | Out-Null
     [void][WinDockSettingsProbe]::GetWindowText([WinDockSettingsProbe]::GetDlgItem($panel,245), $taskbarLabel, $taskbarLabel.Capacity)
     Assert ($taskbarLabel.ToString() -eq 'Automatically hide Windows taskbar') 'Taskbar label did not switch to English.'
@@ -1129,7 +1212,7 @@ try {
         Report = $Report
     } | Format-List
 } catch {
-    [ordered]@{passed=$false;checks=$checks;error=$_.Exception.Message;samples=$samples;reopen_resources=$reopenResources} |
+    [ordered]@{passed=$false;checks=$checks;error=$_.Exception.Message;stack=$_.ScriptStackTrace;samples=$samples;reopen_resources=$reopenResources} |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $Report -Encoding utf8
     throw
 } finally {
@@ -1137,7 +1220,9 @@ try {
         if ($panel -eq [IntPtr]::Zero) { $panel = Open-Panel }
         Click $panel 200
         Track $panel 210 $saved.IconSize
+        Click $panel 256
         foreach ($id in $savedSystemItems.Keys) { Set-Check $panel $id $savedSystemItems[$id] }
+        Click $panel 257
         Set-Check $panel 371 ([bool]$saved.ShowDockClock)
         Click $panel $(if ($saved.DockClockOnLeft) { 373 } else { 374 })
         Click $panel $(if ($saved.DockClockFullWeekday) { 377 } else { 376 })
