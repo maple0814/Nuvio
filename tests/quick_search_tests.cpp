@@ -483,6 +483,11 @@ void ClipboardPanelBenchmark(const std::filesystem::path& directory, const SYSTE
         const bool center = position == dock::ClipboardPosition::Center;
         Require(center ? width > height : height > width, "clipboard panel orientation follows its selected position");
         const int margin = MulDiv(8, static_cast<int>(GetDpiForWindow(panel)), 96);
+        if (!center) {
+            const int available = monitor.rcWork.bottom - monitor.rcWork.top - 2 * margin;
+            Require(height >= std::min(available, width * 3 / 2) && height <= available,
+                "corner panels stay tall even before search results arrive, within the work area");
+        }
         const auto aligned = [](int actual, int expected) { return std::abs(actual - expected) <= 2; };
         if (position == dock::ClipboardPosition::TopLeft) {
             Require(aligned(bounds.left, monitor.rcWork.left + margin) && aligned(bounds.top, monitor.rcWork.top + margin),
@@ -574,6 +579,15 @@ void ClipboardPanelBenchmark(const std::filesystem::path& directory, const SYSTE
             std::to_string(reinterpret_cast<UINT_PTR>(GetPropW(panel, L"Nuvio.ClipboardResults"))) + ")");
     };
     const auto openMs = waitForPage(opened, 500, 50);
+    RECT listBounds{};
+    GetClientRect(list, &listBounds);
+    const int dpi = static_cast<int>(GetDpiForWindow(panel));
+    MONITORINFO monitor{sizeof(monitor)};
+    GetMonitorInfoW(MonitorFromWindow(panel, MONITOR_DEFAULTTONEAREST), &monitor);
+    if (monitor.rcWork.bottom - monitor.rcWork.top >= MulDiv(720, dpi, 96)) {
+        Require(listBounds.bottom >= 9 * SendMessageW(list, LB_GETITEMHEIGHT, 0, 0),
+            "corner clipboard shows nine full rows when space permits");
+    }
     const auto filteredAt = Clock::now();
     SetWindowTextW(input, L"世界 SEARCHABLE");
     select(type, 1);

@@ -32,7 +32,7 @@ constexpr int historyInputTop = 48, historyInputHeight = 38, historyFontSize = 1
 constexpr int historyFiltersTop = historyInputTop + historyInputHeight + 8;
 constexpr int historyBarHeight = 40, historyControlHeight = 32, historyOptionHeight = 30;
 constexpr int historyRowHeight = 54, historyActionsHeight = 50, historyEmptyHeight = 116;
-constexpr int historyPreviewHeight = 3 * historyRowHeight, historyCompactWidth = 520;
+constexpr int historyPreviewHeight = 3 * historyRowHeight, historyCompactWidth = 520, historyCornerRows = 9;
 constexpr UINT_PTR clipboardFeedbackTimer = 1;
 constexpr COLORREF darkSurface = RGB(54, 54, 54), darkInput = RGB(41, 41, 41), darkHighlight = RGB(83, 83, 83);
 constexpr COLORREF darkMuted = RGB(194, 194, 194), darkBorder = RGB(89, 89, 89), darkAccent = RGB(146, 193, 250);
@@ -611,9 +611,11 @@ void QuickSearch::ClipboardWindowLimits(const RECT& workArea, int& width, int& m
         minimumHeight = std::min(maximumHeight, Pixel(320));
         return;
     }
-    maximumHeight = std::min(Pixel(720), availableHeight);
+    // Keep the search field and rows stationary while filtering or opening the inline preview.
+    const int frame = Pixel(historyFiltersTop + historyBarHeight + 6) + Pixel(bottomPadding) + Pixel(historyActionsHeight);
+    maximumHeight = std::min(frame + historyCornerRows * ResultHeight(), availableHeight);
     width = std::min({Pixel(440), availableWidth, std::max(1, maximumHeight - Pixel(48))});
-    minimumHeight = std::min(maximumHeight, width + Pixel(48));
+    minimumHeight = maximumHeight;
 }
 
 void QuickSearch::PositionClipboardWindow(const RECT& workArea, int width, int height) {
@@ -705,8 +707,7 @@ void QuickSearch::TogglePanel(bool clipboardOnly) {
         if (clipboardOnly) {
             int minimumHeight = 0, maximumHeight = 0;
             ClipboardWindowLimits(info.rcWork, width, minimumHeight, maximumHeight);
-            const int preferredHeight = clipboardPosition_ == ClipboardPosition::Center ? Pixel(440) : Pixel(560);
-            height = std::clamp(preferredHeight, minimumHeight, maximumHeight);
+            height = std::clamp(Pixel(440), minimumHeight, maximumHeight);
             PositionClipboardWindow(info.rcWork, width, height);
         } else {
             const int x = info.rcWork.left + (info.rcWork.right - info.rcWork.left - width) / 2;
@@ -1444,10 +1445,13 @@ void QuickSearch::ResizeToResults() {
             const int fixed = ResultsTop() + Pixel(bottomPadding) + StatusHeight();
             const int space = std::max(0, available - fixed - Pixel(historyActionsHeight));
             previewHeight_ = clipboardPreviewVisible_ ? std::clamp(space - ResultHeight(), 0, Pixel(historyPreviewHeight)) : 0;
-            const int visible = std::max(1, (space - previewHeight_) / ResultHeight());
-            const int rows = std::min({static_cast<int>(results_.size()), visible, clipboardPreviewVisible_ ? 3 : maxRows});
-            desiredHeight = fixed + ClipboardFooterHeight() + (rows ? rows * ResultHeight() : Pixel(historyEmptyHeight));
-            if (clipboardPending_ && !opening_ && !clipboardInvalidDates_) desiredHeight = std::max(desiredHeight, static_cast<int>(client.bottom));
+            desiredHeight = maximumClipboardHeight;
+            if (clipboardPosition_ == ClipboardPosition::Center) {
+                const int visible = std::max(1, (space - previewHeight_) / ResultHeight());
+                const int rows = std::min({static_cast<int>(results_.size()), visible, clipboardPreviewVisible_ ? 3 : maxRows});
+                desiredHeight = fixed + ClipboardFooterHeight() + (rows ? rows * ResultHeight() : Pixel(historyEmptyHeight));
+                if (clipboardPending_ && !opening_ && !clipboardInvalidDates_) desiredHeight = std::max(desiredHeight, static_cast<int>(client.bottom));
+            }
         } else if (hasQuery_ || category_ == Category::Clipboard) {
             const int count = static_cast<int>(results_.size());
             const int columns = Grid() ? GridColumns(client.right - 2 * Pixel(listInset)) : 1;
