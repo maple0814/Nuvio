@@ -187,17 +187,20 @@ void ClipboardCleanup() {
         "exempt pins and prefer the most recent insertion for equal timestamps");
 }
 
+void WriteNumberedLegacyText(std::ostream& history, std::size_t index, std::uint64_t time, std::string_view escapedPrefix) {
+    const auto number = std::to_string(index);
+    history << "{\"id\":\"" << std::string(36 - number.size(), '0') << number << "\",\"time\":" << time
+        << ",\"text\":\"" << escapedPrefix << number << "\"}\n";
+}
+
 void ClipboardPagination() {
     using Clock = std::chrono::steady_clock;
     FixtureDirectory fixture;
     std::filesystem::create_directories(fixture.path);
     {
         std::ofstream history(fixture.path / L"history.jsonl", std::ios::binary);
-        for (int index = 0; index < 10000; ++index) {
-            const auto number = std::to_string(index);
-            history << "{\"id\":\"" << std::string(36 - number.size(), '0') << number << "\",\"time\":" << number
-                << ",\"text\":\"" << std::string(256, 'x') << " needle " << number << "\"}\n";
-        }
+        const auto text = std::string(256, 'x') + " needle ";
+        for (std::size_t index = 0; index < 10000; ++index) WriteNumberedLegacyText(history, index, index, text);
     }
     dock::ClipboardLog log(fixture.path);
     Require(log.Open(), "open large pagination fixture");
@@ -306,12 +309,23 @@ void ClipboardMatching() {
             !log.Append(first, std::wstring(dock::clipboardTextLimit + 1, L'x'), {}), "reject blank and oversized text");
         Require(!log.Append(first, L"", {2, 1, {0}}) && !dock::ValidClipboardImageSize(0xffffffff, 2),
             "malformed and oversized images are rejected");
-        for (std::size_t index = 0; index < fixtureCount; ++index) {
+        // Exercise real text and PNG appends, but import the remaining text in one transaction.
+        // Hundreds of individual disk flushes can exhaust the CI timeout before the benchmark starts.
+        Require(log.Append(first, sample + L" #0", {}), "append benchmark text");
+        std::ofstream history(fixture.path / L"history.jsonl", std::ios::binary);
+        const auto text = std::string(1024, 'x') + R"( Searchable \u000d\u000a世界 \"quoted\" C:\\folder 😀 #)";
+        for (std::size_t index = 1; index < fixtureCount; ++index) {
             const auto stamp = index < fixtureCount / 2 ? first + index : start + index;
-            const bool isImage = index % 10 == 9;
-            Require(log.Append(stamp, isImage ? L"" : sample + L" #" + std::to_wstring(index), isImage ? image : dock::ClipboardImage{}),
-                "append benchmark log record");
+            if (index % 10 == 9) Require(log.Append(stamp, {}, image), "append benchmark image");
+            else WriteNumberedLegacyText(history, index, stamp, text);
         }
+        history.close();
+        Require(history.good(), "write benchmark text fixture");
+    }
+    {
+        dock::ClipboardLog log(fixture.path);
+        Require(log.Open() && std::filesystem::file_size(fixture.path / L"history.jsonl") == 0,
+            "import the complete benchmark fixture before timing");
     }
     const auto ready = [](const dock::ClipboardLogWorker& worker, std::uint64_t revision, auto deadline) {
         do {
@@ -945,13 +959,31 @@ void Benchmark(std::size_t count) {
         << "ms max=" << times.back() << "ms (matching only)\n";
 }
 }
-int wmain() {
+int wmain(int argc, wchar_t** argv) {
     try {
-        ClipboardImageRoundTrip(); ClipboardLargeImage(); Matching(); ClipboardMatching(); ClipboardPagination();
-        ClipboardMigration(); ClipboardCleanup(); ClipboardLinkClassification(); Hotkeys(); Benchmark(500); Benchmark(5000);
-        std::stop_source stopped; stopped.request_stop();
-        Require(dock::DiscoverSearchApplications(stopped.get_token()).empty(), "application discovery honors cancellation");
-        std::cout << checks << " quick search checks passed\n";
+        const std::wstring_view suite = argc > 1 ? argv[1] : L"";
+        if (argc > 2 || (argc == 2 && suite != L"--search" && suite != L"--storage")) {
+            throw std::runtime_error("Usage: dock_quick_search_tests [--search|--storage]");
+        }
+        if (suite.empty() || suite == L"--search") {
+            ClipboardImageRoundTrip();
+            ClipboardLargeImage();
+            Matching();
+            ClipboardMatching();
+            Hotkeys();
+            Benchmark(500);
+            Benchmark(5000);
+            std::stop_source stopped;
+            stopped.request_stop();
+            Require(dock::DiscoverSearchApplications(stopped.get_token()).empty(), "application discovery honors cancellation");
+        }
+        if (suite.empty() || suite == L"--storage") {
+            ClipboardPagination();
+            ClipboardMigration();
+            ClipboardCleanup();
+            ClipboardLinkClassification();
+        }
+        std::cout << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }
