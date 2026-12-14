@@ -3,9 +3,8 @@ Nuvio website assets
 Nuvio application icon, terminal, status bar controls and application screenshots
 https://github.com/maple0814/Nuvio/tree/main/assets/icons
 
-Alpine wallpaper from Unsplash
-https://images.unsplash.com/photo-1506905925346-21bda4d32df4
-https://unsplash.com/license
+Moonrise pixel landscape created for Nuvio
+https://github.com/maple0814/Nuvio/tree/main/docs/site
 
 WhiteSur icons by vinceliuice and contributors, GPL-3.0
 Rendered as WebP for the Dock preview. Original SVG files and license

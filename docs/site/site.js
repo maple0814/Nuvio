@@ -112,10 +112,3 @@ dock.addEventListener('keydown', event => {
   }
   event.preventDefault();
 });
-
-// On a small screen the previous screenshot can collapse above the tapped heading.
-document.querySelector('.feature-options').addEventListener('change', event => {
-  if (event.target.name !== 'feature') return;
-  const label = event.target.labels[0];
-  if (label.getBoundingClientRect().top < 0) label.scrollIntoView({ block: 'start' });
-});
