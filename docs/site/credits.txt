@@ -1,6 +1,6 @@
 Nuvio website assets
 
-Nuvio application icon and terminal
+Nuvio application icon, terminal, status bar controls and application screenshots
 https://github.com/maple0814/Nuvio/tree/main/assets/icons
 
 Alpine wallpaper from Unsplash
