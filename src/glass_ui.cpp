@@ -388,6 +388,17 @@ float TextWidth(std::wstring_view text, Font font) {
     return metrics.widthIncludingTrailingWhitespace;
 }
 
+float WrappedTextHeight(std::wstring_view text, float width, Font font) {
+    auto& graphics = Graphics();
+    ComPtr<IDWriteTextLayout> layout;
+    Check(graphics.textFactory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()),
+        graphics.fonts[static_cast<std::size_t>(font)].Get(), width, 10000, layout.GetAddressOf()), "UI text measurement");
+    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    DWRITE_TEXT_METRICS metrics{};
+    Check(layout->GetMetrics(&metrics), "UI text metrics");
+    return metrics.height;
+}
+
 LayeredSurface::LayeredSurface(SIZE size) : size_(size) {
     if (size.cx <= 0 || size.cy <= 0) throw std::runtime_error("Invalid layered surface size");
     BITMAPINFO info{};

@@ -95,6 +95,9 @@ private:
     void ApplyClipboardPage();
     void UpdateClipboardSelection();
     void ToggleClipboardPreview();
+    void ClearClipboardHover();
+    void ShowClipboardHover();
+    void PaintClipboardHover(const IconImage* image, bool loading);
     void ClearClipboardFeedback();
     int ClipboardPeriod() const;
     bool ClipboardPinnedOnly() const;
@@ -152,7 +155,7 @@ private:
     int scrollGrab_ = -1;
     std::optional<std::size_t> hoverCell_, tipCell_;
     std::wstring gridTipText_;
-    HWND tooltip_ = nullptr, edgeWindow_ = nullptr;
+    HWND tooltip_ = nullptr, edgeWindow_ = nullptr, clipboardHover_ = nullptr;
     std::array<HWND, 3> categories_{};
     HFONT inputFont_ = nullptr, bodyFont_ = nullptr;
     HBRUSH background_ = nullptr, inputBackground_ = nullptr;

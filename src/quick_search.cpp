@@ -1,5 +1,4 @@
 // Hallmark pre-emit critique: P5 H5 E4 S5 R5 V4; translucent capsule, circular controls, and a separate results panel.
-// Hallmark clipboard component: P5 H5 E4 S5 R5 V4. Single panel with inline preview and selection actions.
 #include "quick_search.hpp"
 #include "clipboard_image.hpp"
 #include "settings_theme.hpp"
@@ -10,6 +9,7 @@
 #include <uxtheme.h>
 #include <windowsx.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
 
@@ -498,6 +498,7 @@ void QuickSearch::ClearClipboardFeedback() {
 }
 
 void QuickSearch::ShowClipboardMenu(POINT point) {
+    ClearClipboardHover();
     const bool keyboard = point.x == -1 && point.y == -1;
     if (!keyboard && !ScreenToClient(list_, &point)) return;
     const auto index = keyboard ? SelectedResult() : ResultAtPoint(point);
@@ -564,6 +565,13 @@ bool QuickSearch::HandleMessage(UINT message, WPARAM wparam) {
             previewLoading_ = false;
             if (result->image) previewImage_ = ClipboardBitmap(std::move(*result->image));
             InvalidateRect(window_, nullptr, FALSE);
+            if (clipboardHover_) ShowClipboardHover();
+        } else if (result && clipboardHover_ && hoverCell_ && *hoverCell_ < results_.size() &&
+            results_[*hoverCell_].clipboard->id == result->id) {
+            if (result->image) {
+                const auto image = ClipboardBitmap(std::move(*result->image));
+                PaintClipboardHover(&image, false);
+            } else PaintClipboardHover(nullptr, false);
         }
         return true;
     }
@@ -977,6 +985,7 @@ void QuickSearch::UpdateClipboardSelection() {
 
 void QuickSearch::ToggleClipboardPreview() {
     if (SelectedResult() >= results_.size()) return;
+    ClearClipboardHover();
     clipboardPreviewVisible_ = !clipboardPreviewVisible_;
     SetFocus(edit_);
     UpdateClipboardSelection();
@@ -984,8 +993,106 @@ void QuickSearch::ToggleClipboardPreview() {
     SelectResult(SelectedResult());
 }
 
+void QuickSearch::ClearClipboardHover() {
+    if (hoverCell_ && list_) InvalidateRect(list_, nullptr, FALSE);
+    hoverCell_.reset();
+    if (!clipboardHover_) return;
+    DestroyWindow(clipboardHover_);
+    clipboardHover_ = nullptr;
+    if (clipboardHistory_ && !previewLoading_) clipboardHistory_->Preview(nullptr);
+}
+
+void QuickSearch::ShowClipboardHover() {
+    if (!hoverCell_ || *hoverCell_ >= results_.size() || !clipboardHistory_) return;
+    const auto& result = results_[*hoverCell_];
+    const auto& record = result.clipboard;
+    if (!record->IsImage()) {
+        PaintClipboardHover(nullptr, false);
+    } else if (record->id == previewId_ && !previewLoading_) {
+        PaintClipboardHover(previewImage_ ? &*previewImage_ : nullptr, false);
+    } else {
+        // The worker has one image slot. Finish any F2 request first, then resume the current hover.
+        PaintClipboardHover(result.thumbnail ? &*result.thumbnail : nullptr, true);
+        if (clipboardHover_ && !previewLoading_) clipboardHistory_->Preview(record);
+    }
+}
+
+void QuickSearch::PaintClipboardHover(const IconImage* image, bool loading) try {
+    RECT panel{}, row{};
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetWindowRect(window_, &panel) || !GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor) ||
+        SendMessageW(list_, LB_GETITEMRECT, *hoverCell_, reinterpret_cast<LPARAM>(&row)) == LB_ERR) return;
+    MapWindowPoints(list_, nullptr, reinterpret_cast<POINT*>(&row), 2);
+    const auto& result = results_[*hoverCell_];
+    const auto& record = *result.clipboard;
+    const auto& labels = ClipboardTexts(language_);
+    const UINT dpi = GetDpiForWindow(window_);
+    const float unit = 96.0f / dpi;
+    const LONG gap = Pixel(8);
+    RECT work = monitor.rcWork;
+    InflateRect(&work, -gap, -gap);
+    const LONG left = panel.left - work.left - gap, right = work.right - panel.right - gap;
+    const LONG sideSpace = std::max(left, right);
+    const bool beside = sideSpace >= Pixel(232);
+    const LONG width = std::min<LONG>(Pixel(384), beside ? sideSpace : work.right - work.left);
+    if (width < Pixel(100)) return;
+
+    // Bound layout work even when a record contains several megabytes of text.
+    std::wstring text = record.text.substr(0, 2048);
+    if (record.text.size() > text.size()) {
+        if (IS_HIGH_SURROGATE(text.back())) text.pop_back();
+        text += L'…';
+    }
+    const float contentWidth = width * unit - 32;
+    const float contentHeight = record.IsImage() ? std::clamp(contentWidth * record.height / record.width, 90.0f, 300.0f) :
+        std::clamp(glass::WrappedTextHeight(text, contentWidth), 20.0f, 260.0f);
+    LONG height = std::min<LONG>(Pixel(60 + static_cast<int>(std::ceil(contentHeight))), work.bottom - work.top);
+    LONG x = right >= left ? panel.right + gap : panel.left - gap - width;
+    LONG y = std::clamp((row.top + row.bottom - height) / 2, work.top, work.bottom - height);
+    if (!beside) {
+        // A wide centered panel may leave more room above or below than on either side.
+        x = std::clamp((panel.left + panel.right - width) / 2, work.left, work.right - width);
+        const LONG above = panel.top - work.top - gap, below = work.bottom - panel.bottom - gap;
+        if (std::max(above, below) >= Pixel(100)) {
+            height = std::min(height, std::max(above, below));
+            y = below >= above ? panel.bottom + gap : panel.top - gap - height;
+        } else {
+            const LONG before = row.top - work.top - gap, after = work.bottom - row.bottom - gap;
+            height = std::min(height, std::max(before, after));
+            y = after >= before ? row.bottom + gap : row.top - gap - height;
+        }
+    }
+    if (height < Pixel(72)) return;
+    glass::LayeredSurface surface({width, height});
+    {
+        glass::Canvas canvas(surface.Dc(), {0, 0, width, height}, dpi);
+        const auto colors = settingsTheme::ClipboardColors(dark_);
+        const auto bounds = D2D1::RectF(1, 1, width * unit - 1, height * unit - 1);
+        const auto body = D2D1::RectF(16, 43, width * unit - 16, height * unit - 15);
+        canvas.Clear(settingsTheme::clear);
+        canvas.Round(bounds, 12, glass::Color(colors.card));
+        canvas.Rim(bounds, 12, glass::Color(colors.line));
+        canvas.Text(result.detail, D2D1::RectF(16, 3, body.right, 34), glass::Color(colors.accent), glass::Font::Emphasis);
+        canvas.Line(16, 35, body.right, 35, glass::Color(colors.line));
+        if (image) DrawImageToFit(canvas, *image, body);
+        else if (record.IsImage()) canvas.Text(loading ? labels.imageLoading : labels.imageFailed, body,
+            glass::Color(colors.secondary), glass::Font::Body, DWRITE_TEXT_ALIGNMENT_CENTER);
+        else canvas.Text(text, body, glass::Color(colors.ink), glass::Font::Body, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    }
+    if (!clipboardHover_) {
+        clipboardHover_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            L"STATIC", labels.preview, WS_POPUP, x, y, width, height, window_, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!clipboardHover_) return;
+    }
+    surface.Present(clipboardHover_);
+    ShowWindow(clipboardHover_, SW_SHOWNOACTIVATE);
+} catch (const std::exception&) {
+    ClearClipboardHover();
+}
+
 void QuickSearch::RequestClipboardPage(bool reset) {
     if (!clipboardOnly_ || !clipboardHistory_) return;
+    ClearClipboardHover();
     if (reset) clipboardPage_ = 0;
     error_.clear();
     ClearClipboardFeedback();
@@ -1032,6 +1139,7 @@ void QuickSearch::ApplyClipboardPage() {
         if (clipboardState_ == ClipboardLogWorker::State::Unavailable) UpdateStatus();
         return;
     }
+    ClearClipboardHover();
     clipboardPending_ = false;
     const auto selected = SelectedResult();
     const auto previous = selected < results_.size() ? results_[selected].clipboard : nullptr;
@@ -1586,7 +1694,8 @@ bool QuickSearch::PreTranslate(const MSG& message) {
             return true;
         }
         if (message.wParam == VK_TAB) {
-            ClearGridTip();
+            if (clipboardOnly_) ClearClipboardHover();
+            else ClearGridTip();
             const auto order = clipboardOnly_ ? std::vector<HWND>{edit_, clipboardType_, clipboardPeriod_, clipboardPinned_,
                 clipboardReset_, clipboardFrom_, clipboardUntil_, list_, clipboardPreview_, clipboardView_, clipboardPin_,
                 clipboardCopy_, clipboardPrevious_, clipboardNext_, clipboardClose_} :
@@ -2017,14 +2126,19 @@ LRESULT CALLBACK QuickSearch::ListProc(HWND window, UINT message, WPARAM wparam,
         if (message == WM_MOUSEMOVE) {
             const auto index = self->ResultAtPoint({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
             if (self->hoverCell_ != index) {
+                self->ClearClipboardHover();
+                if (index >= self->results_.size()) return result;
                 self->hoverCell_ = index;
-                TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
+                TRACKMOUSEEVENT track{sizeof(track), TME_HOVER | TME_LEAVE, window, 180};
                 TrackMouseEvent(&track);
                 InvalidateRect(window, nullptr, FALSE);
             }
-        } else if (message == WM_MOUSELEAVE || message == WM_VSCROLL || message == WM_MOUSEWHEEL || message == LB_SETTOPINDEX) {
-            self->hoverCell_.reset();
-            InvalidateRect(window, nullptr, FALSE);
+        } else if (message == WM_MOUSEHOVER) {
+            const auto index = self->ResultAtPoint({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+            if (self->hoverCell_ == index && !(wparam & (MK_LBUTTON | MK_RBUTTON))) self->ShowClipboardHover();
+        } else if (message == WM_MOUSELEAVE || message == WM_VSCROLL || message == WM_MOUSEWHEEL ||
+            message == LB_SETTOPINDEX || message == LB_SETCURSEL || message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN) {
+            self->ClearClipboardHover();
         } else if (message == WM_SETFOCUS || message == WM_KILLFOCUS) InvalidateRect(window, nullptr, FALSE);
     } else if (self->Grid()) {
         if (message == WM_MOUSEMOVE) {
@@ -2128,8 +2242,11 @@ LRESULT CALLBACK QuickSearch::WindowProc(HWND window, UINT message, WPARAM wpara
 LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
     case WM_CREATE: CreateControls(); return 0;
-    case WM_SIZE: Layout(); UpdateShape(); return 0;
+    case WM_SIZE:
+        if (clipboardOnly_) ClearClipboardHover();
+        Layout(); UpdateShape(); return 0;
     case WM_MOVE: {
+        if (clipboardOnly_) ClearClipboardHover();
         if (edgeWindow_) {
             RECT bounds{};
             GetWindowRect(window, &bounds);
@@ -2305,6 +2422,7 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
         }
         return 0;
     case WM_DPICHANGED: {
+        if (clipboardOnly_) ClearClipboardHover();
         ClearGridTip();
         const auto* rectangle = reinterpret_cast<const RECT*>(lparam);
         SetWindowPos(window, nullptr, rectangle->left, rectangle->top, rectangle->right - rectangle->left, rectangle->bottom - rectangle->top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -2359,7 +2477,7 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
         clipboardPending_ = clipboardInvalidDates_ = clipboardPreviewVisible_ = false;
         searchInputStarted_ = {};
         tipCell_.reset(); hoverCell_.reset(); restoreAction_.reset();
-        tooltip_ = edgeWindow_ = nullptr; categories_.fill(nullptr);
+        tooltip_ = edgeWindow_ = clipboardHover_ = nullptr; categories_.fill(nullptr);
         RemovePropW(window, L"WinDock.SearchMatchUs"); RemovePropW(window, L"WinDock.SearchCatalogCount");
         RemovePropW(window, L"WinDock.SearchInputPaintUs");
         RemovePropW(window, L"Nuvio.ClipboardResults");

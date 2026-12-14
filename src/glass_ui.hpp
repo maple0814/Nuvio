@@ -69,6 +69,7 @@ private:
 D2D1_COLOR_F Color(COLORREF color, float alpha = 1);
 D2D1_COLOR_F Alpha(D2D1_COLOR_F color, float alpha);
 float TextWidth(std::wstring_view text, Font font = Font::Body);
+float WrappedTextHeight(std::wstring_view text, float width, Font font = Font::Body);
 bool TransparencyEnabled();
 void ApplyBackdrop(HWND window, bool allowGlass = true);
 void ApplyBackdrop(HWND window, Material material);

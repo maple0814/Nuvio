@@ -588,8 +588,51 @@ void ClipboardPanelBenchmark(const std::filesystem::path& directory, const SYSTE
         Require(listBounds.bottom >= 9 * SendMessageW(list, LB_GETITEMHEIGHT, 0, 0),
             "corner clipboard shows nine full rows when space permits");
     }
+    const auto hoverRow = [&](int row) {
+        RECT item{};
+        Require(SendMessageW(list, LB_GETITEMRECT, row, reinterpret_cast<LPARAM>(&item)) != LB_ERR, "locate hover row");
+        const auto point = MAKELPARAM(20, item.top + 5);
+        const auto selection = SendMessageW(list, LB_GETCURSEL, 0, 0);
+        const auto focus = GetFocus();
+        SendMessageW(list, WM_MOUSEMOVE, 0, point);
+        SendMessageW(list, WM_MOUSEHOVER, 0, point);
+        HWND tip = nullptr;
+        EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM output) -> BOOL {
+            wchar_t title[32]{};
+            GetWindowTextW(window, title, static_cast<int>(std::size(title)));
+            if (std::wstring_view(title) != L"Preview") return TRUE;
+            *reinterpret_cast<HWND*>(output) = window;
+            return FALSE;
+        }, reinterpret_cast<LPARAM>(&tip));
+        Require(tip && shown(tip) && GetWindow(tip, GW_OWNER) == panel, "hover shows an owned preview");
+        Require(selection == SendMessageW(list, LB_GETCURSEL, 0, 0) && focus == GetFocus(), "hover preserves selection and focus");
+        return tip;
+    };
+    for (const auto position : {dock::ClipboardPosition::TopLeft, dock::ClipboardPosition::TopRight,
+        dock::ClipboardPosition::BottomLeft, dock::ClipboardPosition::BottomRight, dock::ClipboardPosition::Center}) {
+        search.SetClipboardPosition(position);
+        const auto tip = hoverRow(1);
+        RECT bounds{}, popup{};
+        GetWindowRect(panel, &bounds);
+        GetWindowRect(tip, &popup);
+        const auto& work = monitor.rcWork;
+        Require(popup.left >= work.left && popup.right <= work.right && popup.top >= work.top && popup.bottom <= work.bottom,
+            "hover preview stays in the same work area");
+        if (position != dock::ClipboardPosition::Center && work.right - work.left >= MulDiv(720, dpi, 96)) {
+            const bool onLeft = position == dock::ClipboardPosition::TopLeft || position == dock::ClipboardPosition::BottomLeft;
+            Require(onLeft ? popup.left > bounds.right : popup.right < bounds.left, "preview opens inward at all four corners");
+        }
+        SendMessageW(list, WM_MOUSELEAVE, 0, 0);
+        Require(!IsWindow(tip), "leaving the clipboard clears the floating preview");
+    }
+    search.SetClipboardPosition(dock::ClipboardPosition::BottomRight);
+    const auto imageTip = hoverRow(0);
+    SendMessageW(list, LB_SETTOPINDEX, 1, 0);
+    Require(!IsWindow(imageTip), "scrolling away dismisses an image preview");
+    const auto textTip = hoverRow(1);
     const auto filteredAt = Clock::now();
     SetWindowTextW(input, L"世界 SEARCHABLE");
+    Require(!IsWindow(textTip), "filtering dismisses the old hover preview");
     select(type, 1);
     select(period, 3);
     Require(shown(from) && shown(until), "custom date controls appear");
