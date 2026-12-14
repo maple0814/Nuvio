@@ -15,7 +15,7 @@ Nuvio（原名 WinDock）是 Windows 上的轻量原生 Dock。它可以启动�
 | 文件 | 用法 |
 | --- | --- |
 | `Nuvio-win-x64-Portable.exe` | 放在可写目录后双击运行。配置与固定项保存在旁边的 `WinDockData` 文件夹。更新时退出 Nuvio，再替换 EXE。 |
-| `Nuvio-win-x64.msi` | 双击打开 Windows Installer。可选择当前用户或所有用户安装，并在首次安装时浏览安装目录。 |
+| `Nuvio-win-x64.msi` | 双击打开 Windows Installer。可选择当前用户或所有用户安装。首次安装时选择父文件夹，安装程序会自动补上 `Nuvio` 子目录。已选择 `Nuvio` 文件夹时直接使用该目录。 |
 
 - 从 WinDock 迁移时，先从托盘或 Dock 右键退出旧版，再运行新版安装包。安装版继续使用 `%LOCALAPPDATA%\WinDock` 中的设置和固定项。便携版放在原目录即可读取已有的 `WinDockData`。
 - Nuvio 启动时及持续运行中的每 24 小时检查更新。也可打开 **设置 → 帮助与关于 → 检查更新**。当前用户安装版会在后台下载更新，提示下载完成后退出并重新打开 Nuvio 即可应用。便携版可点「下载更新」打开发布页，退出 Nuvio 后替换 EXE，原有 `WinDockData` 文件夹继续使用。

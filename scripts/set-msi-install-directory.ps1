@@ -29,6 +29,9 @@ function Add-ControlEvent($Dialog, $Control, $Event, $Argument, $Condition, $Ord
         $Dialog, $Control, $Event, $Argument, $Condition, $Order)
 }
 
+# Use the product name for new installations, keeping the Velopack package ID for upgrades.
+Invoke-MsiSql 'UPDATE `Property` SET `Value` = ? WHERE `Property` = ?' @('Nuvio', 'ApplicationFolderName')
+
 # Use Velopack's directory browser and its localized labels in the existing install flow.
 Invoke-MsiSql 'UPDATE `Control` SET `Control_Next` = ? WHERE `Dialog_` = ? AND `Control` = ?' @(
     'BrowseInstallFolder', 'VerifyReadyDlg', 'BannerBitmap')
@@ -49,15 +52,21 @@ Invoke-MsiSql 'INSERT INTO `ControlCondition` (`Dialog_`, `Control_`, `Action`, 
 Add-ControlEvent 'VerifyReadyDlg' 'BrowseInstallFolder' '[_BrowseProperty]' 'INSTALLFOLDER' '1' 1
 Add-ControlEvent 'VerifyReadyDlg' 'BrowseInstallFolder' 'SpawnDialog' 'BrowseDlg' '1' 2
 
-# Velopack's native validator expects WIXUI_INSTALLDIR to contain the resolved
-# path. Restore its original directory identifier after the validation call.
+# The browser's first SetTargetPath resolves the selection with a trailing backslash.
+# Match a whole directory name, ignoring case, even when reopening the same folder.
+Add-ControlEvent 'BrowseDlg' 'OK' '[INSTALLFOLDER]' '[INSTALLFOLDER][ApplicationFolderName]\' 'NOT (INSTALLFOLDER ~>> "\Nuvio\")' 2
+Add-ControlEvent 'BrowseDlg' 'OK' 'SetTargetPath' 'INSTALLFOLDER' '1' 3
+
+# Validate the final destination, then restore the directory identifier.
 Invoke-MsiSql 'DELETE FROM `ControlEvent` WHERE `Dialog_` = ? AND `Control_` = ? AND `Event` = ?' @(
     'BrowseDlg', 'OK', 'EndDialog')
 Invoke-MsiSql 'UPDATE `ControlEvent` SET `Ordering` = 5 WHERE `Dialog_` = ? AND `Control_` = ? AND `Event` = ?' @(
+    'BrowseDlg', 'OK', 'DoAction')
+Invoke-MsiSql 'UPDATE `ControlEvent` SET `Ordering` = 7 WHERE `Dialog_` = ? AND `Control_` = ? AND `Event` = ?' @(
     'BrowseDlg', 'OK', 'SpawnDialog')
-Add-ControlEvent 'BrowseDlg' 'OK' '[WIXUI_INSTALLDIR]' '[INSTALLFOLDER]' 'NOT WIXUI_DONTVALIDATEPATH' 2
-Add-ControlEvent 'BrowseDlg' 'OK' '[WIXUI_INSTALLDIR]' 'INSTALLFOLDER' 'NOT WIXUI_DONTVALIDATEPATH' 4
-Add-ControlEvent 'BrowseDlg' 'OK' 'EndDialog' 'Return' 'WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID = "1"' 6
+Add-ControlEvent 'BrowseDlg' 'OK' '[WIXUI_INSTALLDIR]' '[INSTALLFOLDER]' 'NOT WIXUI_DONTVALIDATEPATH' 4
+Add-ControlEvent 'BrowseDlg' 'OK' '[WIXUI_INSTALLDIR]' 'INSTALLFOLDER' 'NOT WIXUI_DONTVALIDATEPATH' 6
+Add-ControlEvent 'BrowseDlg' 'OK' 'EndDialog' 'Return' 'WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID = "1"' 8
 
 # The cached MSI of 0.3.3 and earlier recursively deletes the install root
 # during removal. Detect those packages for the error message and keep them
