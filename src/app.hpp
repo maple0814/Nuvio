@@ -192,6 +192,12 @@ private:
     bool FullscreenOnMonitor(HMONITOR monitor) const;
     HMONITOR SelectedMonitor() const;
     bool ConfigureMonitorInput(bool enabled);
+    static HWND BottomAutoHideTaskbar(const MONITORINFO& monitor);
+    bool TaskbarExpanded() const;
+    void UpdateHiddenTrigger();
+    void ConfigureRemoteTriggers(HMONITOR current);
+    void DestroyRemoteTriggers() noexcept;
+    void UpdateTaskbarInteraction(HWND changedTaskbar = nullptr);
     void ClearMonitorEdge();
     void CheckMonitorEdge(bool dwellComplete = false);
     UINT_PTR testRawMouseCount_ = 0;
@@ -252,6 +258,10 @@ private:
     HMONITOR followedMonitor_ = nullptr, edgeCandidate_ = nullptr;
     bool followMouseMonitor_ = true, monitorInputRegistered_ = false;
     bool monitorCheckPending_ = false, edgeReveal_ = false;
+    HWND bottomTaskbar_ = nullptr;
+    RECT taskbarMonitorBounds_{};
+    struct RemoteTrigger { HMONITOR monitor; HWND window; HWND taskbar; };
+    std::vector<RemoteTrigger> remoteTriggers_;
     bool configuring_ = false;
     bool initializing_ = true, closeRequested_ = false;
     bool shuttingDown_ = false;

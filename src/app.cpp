@@ -351,6 +351,7 @@ App::~App() {
     quickSearch_.reset();
     installedAppScanThread_.request_stop();
     ConfigureMonitorInput(false);
+    DestroyRemoteTriggers();
     DestroyStatusBar();
     RemoveTrayIcon();
     if (trayIcon_) DestroyIcon(trayIcon_);
@@ -1309,6 +1310,7 @@ int App::Run(HINSTANCE instance) {
     if (!UpdateTrayIcon()) OutputDebugStringW(L"Nuvio could not add its notification icon.\n");
     if (!ConfigureMonitorInput(followMouseMonitor_)) {
         followMouseMonitor_ = false;
+        ConfigureRemoteTriggers(SelectedMonitor());
         OutputDebugStringW(L"Nuvio could not register mouse input for display switching.\n");
     }
     if (options_.smokeTest) {
@@ -1399,6 +1401,8 @@ void App::ConfigureWindow(HMONITOR monitor) {
     }
     const UINT dpi = GetDpiForWindow(window_);
     if (!dpi) return;
+    bottomTaskbar_ = options_.smokeTest ? nullptr : BottomAutoHideTaskbar(info);
+    taskbarMonitorBounds_ = info.rcMonitor;
     scale_ = options_.testScale.value_or(static_cast<float>(dpi) / 96.0f);
     metrics_ = Metrics{};
     if (!options_.smokeTest || options_.trackApplications) metrics_.separatorsBefore = separatorsBefore_;
@@ -1425,6 +1429,7 @@ void App::ConfigureWindow(HMONITOR monitor) {
     renderer_.LoadIcons(icons_, static_cast<int>(std::ceil(metrics_.iconSize * metrics_.maxScale * scale_)));
     SetWindowPos(window_, HWND_TOPMOST, origin_.x, origin_.y, pixelWidth_, pixelHeight_,
         SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    ConfigureRemoteTriggers(monitor);
 }
 
 void App::UpdateSelection() {
@@ -1452,6 +1457,10 @@ void App::Render() {
     const auto started = Clock::now();
     layout_ = ComputeLayout(icons_.size(), metrics_, frameWidth_, frameHeight_,
         animatedPointerX_, hover_, hidden_);
+    if (autoHide_ && bottomTaskbar_) {
+        layout_.trigger = HiddenTriggerBounds(layout_,
+            static_cast<float>(taskbarMonitorBounds_.right - taskbarMonitorBounds_.left) / (2 * scale_));
+    }
     if (transition_ < 1 && transitionSlots_.size() == layout_.slots.size()) {
         const auto blend = [this](float a, float b) { return a + (b - a) * transition_; };
         const auto interpolate = [&](const Rect& a, const Rect& b) { return Rect{
@@ -1502,6 +1511,7 @@ void App::Render() {
     renderer_.Draw(window_, origin_, layout_, label_, bouncing_, bounce, hidden_, dragged, dragHint,
         dragSourcePinned_ && dragRemove_, insertionX, clockTime, clockDateWeekday, attentionItems_,
         !motionEnabled_ || (GetTickCount64() / 500) % 2 == 0);
+    UpdateHiddenTrigger();
     SetPropW(window_, L"WinDock.ItemCount", reinterpret_cast<HANDLE>(icons_.size()));
     ++frameCount_;
     const double milliseconds = std::chrono::duration<double, std::milli>(Clock::now() - started).count();
@@ -1562,6 +1572,7 @@ void App::Animate() {
 
 void App::MouseMove(float x, float y) {
     if (options_.smokeTest) return;
+    if (autoHide_ && !dragEntry_ && TaskbarExpanded()) return;
     if (dragEntry_) UpdateDrag(x, y);
     if (!tracking_) {
         TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, window_, 0};
@@ -1587,13 +1598,24 @@ void App::MouseLeave() {
     label_.reset();
     renderer_.ReleaseText();
     KillTimer(window_, labelTimer);
+    if (autoHide_ && bottomTaskbar_ && !menuOpen_ && !edgeReveal_) {
+        POINT cursor{};
+        if (TaskbarExpanded() || (GetCursorPos(&cursor) && cursor.y >= taskbarMonitorBounds_.bottom - 3 &&
+            MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL) == MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST))) {
+            hiddenTarget_ = hidden_ = 1;
+            hover_ = 0;
+            KillTimer(window_, hideTimer);
+            Render();
+            return;
+        }
+    }
     EnsureAnimation();
     if (autoHide_ && !menuOpen_ && !edgeReveal_) SetTimer(window_, hideTimer, 700, nullptr);
 }
 
 void App::RevealDock() {
     UpdateFullscreen();
-    if (fullscreen_) return;
+    if (fullscreen_ || (autoHide_ && TaskbarExpanded())) return;
     hiddenTarget_ = 0;
     if (autoHide_ && !mouseActive_ && !menuOpen_ && !edgeReveal_) {
         SetTimer(window_, hideTimer, 3000, nullptr);
@@ -1995,6 +2017,7 @@ void App::ContextMenu(POINT point, bool fromTray) {
     if (command == 1) {
         const bool previous = autoHide_;
         autoHide_ = !previous;
+        ClearMonitorEdge();
         hiddenTarget_ = 0;
         try {
             SaveSettings();
@@ -2003,6 +2026,7 @@ void App::ContextMenu(POINT point, bool fromTray) {
             const std::wstring message(error.what(), error.what() + std::char_traits<char>::length(error.what()));
             MessageBoxW(window_, message.c_str(), Texts(language_).savePinsErrorTitle, MB_OK | MB_ICONWARNING);
         }
+        ConfigureRemoteTriggers(SelectedMonitor());
         UpdateSettingsControls();
         EnsureAnimation();
     }
@@ -2017,6 +2041,7 @@ void App::ContextMenu(POINT point, bool fromTray) {
     }
     else if (command == 11 && selected) ChangePin(selected->entry, !selected->pinned);
     menuOpen_ = false;
+    UpdateTaskbarInteraction();
     MouseLeave();
     if (fromTray && command == 0 && trayIconAdded_) {
         NOTIFYICONDATAW data{};
@@ -2276,6 +2301,10 @@ LRESULT App::HandleStatusBarMessage(StatusBar& bar, UINT message, WPARAM wparam,
 }
 
 LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == taskbarPositionChangedMessage) {
+        UpdateTaskbarInteraction(reinterpret_cast<HWND>(lparam));
+        return 0;
+    }
     if (message == statusBarMetadataReady) {
         if (!applicationMetadata_ || !showStatusBarApplication_) return 0;
         const auto icon = applicationMetadata_->Get(statusBarApplication_.entry, language_);
@@ -2367,7 +2396,8 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     case testDockStateMessage:
         if (options_.profileDirectory.empty()) break;
         return (renderer_.IconsReady() ? 1 : 0) | (animationTimer_ ? 2 : 0) | (mouseActive_ ? 4 : 0) |
-            (edgeReveal_ ? 8 : 0) | (hiddenTarget_ == 1 ? 16 : 0) | (hidden_ == 1 ? 32 : 0);
+            (edgeReveal_ ? 8 : 0) | (hiddenTarget_ == 1 ? 16 : 0) | (hidden_ == 1 ? 32 : 0) |
+            (TaskbarExpanded() ? 64 : 0) | (bottomTaskbar_ ? 128 : 0);
     case WM_INPUT: {
         RAWINPUT input{};
         UINT bytes = sizeof(input);
@@ -2425,9 +2455,9 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_NCHITTEST: {
         const float x = static_cast<float>(GET_X_LPARAM(lparam) - origin_.x) / scale_;
         const float y = static_cast<float>(GET_Y_LPARAM(lparam) - origin_.y) / scale_;
+        if (autoHide_ && !dragEntry_ && !menuOpen_ && TaskbarExpanded()) return HTTRANSPARENT;
         if (hidden_ >= 0.999f) {
-            const float inset = std::min(20.0f, (layout_.shelf.right - layout_.shelf.left) * 0.25f);
-            return x >= layout_.shelf.left + inset && x <= layout_.shelf.right - inset && y >= frameHeight_ - 3
+            return x >= layout_.trigger.left && x <= layout_.trigger.right && y >= layout_.trigger.top - 1
                 ? HTCLIENT : HTTRANSPARENT;
         }
         return InteractionBounds(layout_).Contains(x, y) ? HTCLIENT : HTTRANSPARENT;
@@ -2590,7 +2620,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
             RemovePropW(window_, L"WinDock.TestMenuCommand");
             RemovePropW(window_, L"WinDock.TestMonitorEdge");
         }
-        quickSearch_.reset(); ConfigureMonitorInput(false); DestroyStatusBar(); RemoveTrayIcon(); renderer_.StopLoader(); windowEvents_.Stop(); PostQuitMessage(0); return 0;
+        quickSearch_.reset(); ConfigureMonitorInput(false); DestroyRemoteTriggers(); DestroyStatusBar(); RemoveTrayIcon(); renderer_.StopLoader(); windowEvents_.Stop(); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(window_, message, wparam, lparam);
 }

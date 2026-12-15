@@ -35,6 +35,7 @@ struct Slot {
 struct Layout {
     Rect shelf;
     Rect clock;
+    Rect trigger;
     std::vector<Slot> slots;
     std::array<float, 2> separatorX{-1.0f, -1.0f};
     float clockSeparatorX = -1.0f;
@@ -49,6 +50,7 @@ struct Layout {
     float hover, float hidden);
 [[nodiscard]] std::optional<std::size_t> HitTest(const Layout& layout, float x, float y);
 [[nodiscard]] Rect InteractionBounds(const Layout& layout);
+[[nodiscard]] Rect HiddenTriggerBounds(const Layout& layout, float maximumWidth);
 [[nodiscard]] bool AtMonitorBottomEdge(const Rect& monitor, const Rect& work,
     float x, float y, float thickness = 3.0f) noexcept;
 [[nodiscard]] float Approach(float current, float target, float dt, float timeConstant);

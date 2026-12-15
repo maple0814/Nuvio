@@ -174,7 +174,7 @@ inline const UiStrings& Texts(Language language) {
         L"Nuvio / Resource usage", L"Nuvio Help",
         L"Dock\r\n"
         L"Click an icon to open the app or switch windows. Shift-click requests a new instance. Drag apps, shortcuts, files, or folders onto the Dock to pin them. Use Pinned apps > Add apps to scan for apps. Drag pinned icons to reorder or drag them out to unpin.\r\n"
-        L"Right-click the Dock background or tray icon to open Settings or quit Nuvio. If the Dock is hidden, move the pointer to the bottom edge to reveal it.\r\n\r\n"
+        L"Right-click the Dock background or tray icon to open Settings or quit Nuvio. If the Dock is hidden, move the pointer to the bottom edge to reveal it. When the Windows taskbar also auto-hides at the bottom, use the center for Dock and either side for the taskbar. Dock waits while the taskbar is open, including when using the Dock shortcut.\r\n\r\n"
         L"Quick Search\r\n"
         L"Enable Quick Search in Settings, then press Ctrl + Alt + Space. Type to find apps and files together. Click an icon to filter, or click it again to show both. Use the arrow keys and Enter to open a result.\r\n"
         L"For file search, open Settings > Quick Search > Download Everything. Choose an installer or portable version from the official site, then launch Everything and wait for its index to finish.\r\n\r\n"
@@ -252,7 +252,7 @@ inline const UiStrings& Texts(Language language) {
         L"Nuvio / 资源占用", L"Nuvio 操作帮助",
         L"Dock\r\n"
         L"单击图标打开应用或切换窗口，按住 Shift 单击可请求新实例。将应用、快捷方式、文件或文件夹拖入 Dock 即可固定，也可在「固定应用 → 添加应用」中扫描。拖动固定图标可排序，拖离 Dock 可取消固定。\r\n"
-        L"右键点击 Dock 空白处或托盘图标，可打开设置或退出 Nuvio。Dock 隐藏时，将鼠标移到屏幕底边即可唤出。\r\n\r\n"
+        L"右键点击 Dock 空白处或托盘图标，可打开设置或退出 Nuvio。Dock 隐藏时，将鼠标移到屏幕底边即可唤出。Windows 底部任务栏也自动隐藏时，底边中央唤出 Dock，两侧唤出任务栏。任务栏展开期间会暂停 Dock 唤出，包括 Dock 快捷键。\r\n\r\n"
         L"快捷搜索\r\n"
         L"在设置中启用快捷搜索，按 Ctrl + Alt + Space 唤出。输入关键词可同时查找应用和文件。点击右侧图标筛选，再点一次恢复全部结果。用方向键选中结果，按 Enter 打开。\r\n"
         L"要搜索文件，请在「设置 → 快捷搜索」中点击「下载 Everything」，从官网下载安装版或便携版。启动 Everything 后，等待索引完成。\r\n\r\n"

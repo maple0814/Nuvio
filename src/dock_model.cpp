@@ -121,6 +121,7 @@ Layout ComputeLayout(std::size_t count, const Metrics& m, float frameWidth,
             const float left = result.shelf.left + m.padding;
             result.clock = {left, shelfTop + shift, left + m.clockWidth, frameHeight - m.bottomInset + shift};
         }
+        result.trigger = HiddenTriggerBounds(result, frameWidth);
         return result;
     }
     const auto centers = Centers(count, m);
@@ -157,7 +158,16 @@ Layout ComputeLayout(std::size_t count, const Metrics& m, float frameWidth,
         result.slots.push_back({{x, baseline - sizes[i], x + sizes[i], baseline}, sizes[i] / m.iconSize});
         x += sizes[i] + m.gap;
     }
+    result.trigger = HiddenTriggerBounds(result, frameWidth);
     return result;
+}
+
+Rect HiddenTriggerBounds(const Layout& layout, float maximumWidth) {
+    const float shelfWidth = layout.shelf.right - layout.shelf.left;
+    const float inset = std::min(20.0f, shelfWidth * 0.25f);
+    const float width = std::clamp(maximumWidth, 0.0f, shelfWidth - 2 * inset);
+    const float center = (layout.shelf.left + layout.shelf.right) * 0.5f;
+    return {center - width * 0.5f, layout.frameBottom - 2, center + width * 0.5f, layout.frameBottom};
 }
 
 std::optional<std::size_t> HitTest(const Layout& layout, float x, float y) {

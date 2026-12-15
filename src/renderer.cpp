@@ -651,10 +651,8 @@ void Renderer::Draw(HWND window, const POINT& origin, const Layout& layout,
         }
     } else {
         brush_->SetColor(theme::trigger);
-        const float bottom = static_cast<float>(height_) / scale_;
-        const float inset = std::min(20.0f, (shelf.right - shelf.left) * 0.25f);
         target_->FillRoundedRectangle(D2D1::RoundedRect(
-            D2D1::RectF(shelf.left + inset, bottom - 2, shelf.right - inset, bottom), 1, 1), brush_.Get());
+            D2D1::RectF(layout.trigger.left, layout.trigger.top, layout.trigger.right, layout.trigger.bottom), 1, 1), brush_.Get());
     }
     const HRESULT result = target_->EndDraw();
     if (result == D2DERR_RECREATE_TARGET) {

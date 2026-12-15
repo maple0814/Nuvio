@@ -2799,11 +2799,14 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             SwitchSettingsPage(id - tabDock);
         } else if (id == autoHideCheck) {
             autoHide_ = SendMessageW(Control(window, autoHideCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            ClearMonitorEdge();
+            ConfigureRemoteTriggers(SelectedMonitor());
             settingsDirty_ = true;
             hiddenTarget_ = 0;
             if (autoHide_ && !mouseActive_ && !menuOpen_ && !edgeReveal_) SetTimer(window_, hideTimer, 700, nullptr);
             else if (!autoHide_) KillTimer(window_, hideTimer);
             EnsureAnimation();
+            UpdateTaskbarInteraction();
             CommitPanelSettings();
         } else if (id == hideTaskbarCheck) {
             const bool requested = SendMessageW(Control(window, hideTaskbarCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;

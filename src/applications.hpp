@@ -7,6 +7,7 @@
 
 namespace dock {
 inline constexpr UINT applicationAttentionMessage = WM_APP + 7;
+inline constexpr UINT taskbarPositionChangedMessage = WM_APP + 60;
 
 enum class SystemAction {
     None,

@@ -1,7 +1,7 @@
 param(
     [ValidateSet('release','debug')][string]$Preset = 'release',
-    [ValidateSet('settings','border-opacity','tray','interactions','monitor-follow','quick-search','status-appearance','status-tray')]
-    [string[]]$Suite = @('settings','border-opacity','tray','interactions','monitor-follow','quick-search','status-appearance','status-tray'),
+    [ValidateSet('settings','border-opacity','tray','interactions','monitor-follow','taskbar-autohide','quick-search','status-appearance','status-tray')]
+    [string[]]$Suite = @('settings','border-opacity','tray','interactions','monitor-follow','taskbar-autohide','quick-search','status-appearance','status-tray'),
     [switch]$IndexedFixture,
     [string]$Output = ''
 )

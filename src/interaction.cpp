@@ -12,6 +12,29 @@ namespace {
 constexpr UINT_PTR monitorEdgeTimer = 7;
 constexpr UINT_PTR monitorPositionTimer = 8;
 constexpr UINT monitorEdgeDwell = 120;
+
+bool ExpandedAtBottom(HWND bar, LONG bottom) {
+    RECT bounds{};
+    return bar && IsWindowVisible(bar) && GetWindowRect(bar, &bounds) &&
+        bounds.top < bottom - std::max(3, MulDiv(3, static_cast<int>(GetDpiForWindow(bar)), 96));
+}
+
+bool AboveTaskbar(HWND window, HWND bar) {
+    for (HWND above = GetWindow(bar, GW_HWNDPREV); above; above = GetWindow(above, GW_HWNDPREV)) {
+        if (above == window) return true;
+    }
+    return false;
+}
+
+LRESULT CALLBACK RemoteTriggerProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (message == WM_NCHITTEST) {
+        const HWND bar = reinterpret_cast<HWND>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        RECT bounds{};
+        if (!GetWindowRect(window, &bounds) || ExpandedAtBottom(bar, bounds.bottom)) return HTTRANSPARENT;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
 }
 
 HMONITOR App::SelectedMonitor() const {
@@ -53,6 +76,7 @@ bool App::FullscreenOnMonitor(HMONITOR target) const {
 
 void App::UpdateFullscreen() {
     if (options_.smokeTest || !window_) return;
+    UpdateTaskbarInteraction();
     for (auto& bar : statusBars_) {
         const bool hidden = FullscreenOnMonitor(bar->monitor);
         if (bar->fullscreen != hidden) {
@@ -92,6 +116,124 @@ void App::ClearMonitorEdge() {
     edgeReveal_ = false;
 }
 
+HWND App::BottomAutoHideTaskbar(const MONITORINFO& monitor) {
+    APPBARDATA query{};
+    query.cbSize = sizeof(query);
+    query.uEdge = ABE_BOTTOM;
+    query.rc = monitor.rcMonitor;
+    const HWND bar = reinterpret_cast<HWND>(SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &query));
+    wchar_t className[64]{};
+    if (!bar || !GetClassNameW(bar, className, 64)) return nullptr;
+    if (wcscmp(className, L"Shell_TrayWnd") == 0 || wcscmp(className, L"Shell_SecondaryTrayWnd") == 0) return bar;
+    return nullptr;
+}
+
+bool App::TaskbarExpanded() const {
+    return ExpandedAtBottom(bottomTaskbar_, taskbarMonitorBounds_.bottom);
+}
+
+void App::ConfigureRemoteTriggers(HMONITOR current) {
+    std::vector<HMONITOR> candidates;
+    if (autoHide_ && followMouseMonitor_ && !options_.smokeTest) {
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM data) -> BOOL {
+            reinterpret_cast<std::vector<HMONITOR>*>(data)->push_back(monitor);
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&candidates));
+    }
+    std::vector<RemoteTrigger> next;
+    next.reserve(candidates.size());
+    WNDCLASSW wc{};
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Nuvio.DockEdgeTrigger";
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = GetSysColorBrush(COLOR_3DSHADOW);
+    wc.lpfnWndProc = RemoteTriggerProc;
+    const bool registered = candidates.empty() || RegisterClassW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+    if (!registered) OutputDebugStringW(L"Nuvio could not register its Dock edge trigger.\n");
+    for (const auto monitor : candidates) {
+        MONITORINFO info{sizeof(MONITORINFO), {}, {}, 0};
+        if (!GetMonitorInfoW(monitor, &info)) continue;
+        const HWND bar = monitor == current ? bottomTaskbar_ : BottomAutoHideTaskbar(info);
+        if (!bar) continue;
+        const auto existing = std::find_if(remoteTriggers_.begin(), remoteTriggers_.end(), [monitor](const auto& trigger) {
+            return trigger.monitor == monitor;
+        });
+        HWND strip = nullptr;
+        if (existing != remoteTriggers_.end() && IsWindow(existing->window)) {
+            strip = existing->window;
+            existing->window = nullptr;
+        } else if (registered) {
+            strip = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST,
+                wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, window_, nullptr, wc.hInstance, nullptr);
+        }
+        if (!strip) continue;
+        // Keep the same hit surface through a monitor handoff. Replacing it while
+        // the cursor is stationary at the bottom can briefly expose Explorer.
+        if (!SetLayeredWindowAttributes(strip, 0, monitor == current ? 1 : 130, LWA_ALPHA)) {
+            DestroyWindow(strip);
+            continue;
+        }
+        SetWindowLongPtrW(strip, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(bar));
+        const int dpi = static_cast<int>(GetDpiForWindow(bar));
+        const float shelfWidth = BaseWidth(icons_.size(), metrics_);
+        const float triggerWidth = shelfWidth - 2 * std::min(20.0f, shelfWidth * 0.25f);
+        const int width = std::max(1, std::min(static_cast<int>(info.rcMonitor.right - info.rcMonitor.left) / 2,
+            static_cast<int>(std::ceil(triggerWidth * static_cast<float>(dpi) / 96.0f))));
+        const int height = std::max(2, MulDiv(2, dpi, 96));
+        const int x = (info.rcWork.left + info.rcWork.right - width) / 2;
+        const UINT visibility = FullscreenOnMonitor(monitor) || ExpandedAtBottom(bar, info.rcMonitor.bottom)
+            ? SWP_HIDEWINDOW : SWP_SHOWWINDOW;
+        if (!SetWindowPos(strip, HWND_TOPMOST, x, info.rcMonitor.bottom - height, width, height,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | visibility)) {
+            DestroyWindow(strip);
+            continue;
+        }
+        next.push_back({monitor, strip, bar});
+    }
+    DestroyRemoteTriggers();
+    remoteTriggers_ = std::move(next);
+}
+
+void App::DestroyRemoteTriggers() noexcept {
+    for (const auto& trigger : remoteTriggers_) {
+        if (IsWindow(trigger.window)) DestroyWindow(trigger.window);
+    }
+    remoteTriggers_.clear();
+}
+
+void App::UpdateTaskbarInteraction(HWND changedTaskbar) {
+    if (shuttingDown_ || configuring_ || options_.smokeTest || !window_) return;
+    for (const auto& trigger : remoteTriggers_) {
+        RECT bounds{};
+        if (!GetWindowRect(trigger.window, &bounds)) continue;
+        const bool visible = !FullscreenOnMonitor(trigger.monitor) && !ExpandedAtBottom(trigger.taskbar, bounds.bottom);
+        if (visible != (IsWindowVisible(trigger.window) != FALSE) ||
+            (visible && (trigger.taskbar == changedTaskbar || !AboveTaskbar(trigger.window, trigger.taskbar)))) {
+            SetWindowPos(trigger.window, HWND_TOPMOST, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+        }
+    }
+    if (TaskbarExpanded()) {
+        if (autoHide_ && !menuOpen_ && !dragEntry_ && (hidden_ < 0.999f || edgeReveal_ || mouseActive_)) {
+            ClearMonitorEdge();
+            MouseLeave();
+        }
+    } else {
+        UpdateHiddenTrigger();
+    }
+}
+
+void App::UpdateHiddenTrigger() {
+    if (!bottomTaskbar_ || !autoHide_ || hidden_ < 0.999f || fullscreen_ || TaskbarExpanded()) {
+        return;
+    }
+    if (AboveTaskbar(window_, bottomTaskbar_)) return;
+    // Keep only the visible two-DIP line above the collapsed taskbar. Alpha-zero
+    // pixels of our layered window already pass pointer input through to Explorer.
+    SetWindowPos(window_, HWND_TOPMOST, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
 void App::CheckMonitorEdge(bool dwellComplete) {
     if (!followMouseMonitor_ || !monitorInputRegistered_ || options_.smokeTest) return;
     POINT point{};
@@ -102,9 +244,23 @@ void App::CheckMonitorEdge(bool dwellComplete) {
         static_cast<float>(value.right), static_cast<float>(value.bottom)}; };
     const bool blocked = menuOpen_ || dragEntry_ || GetCapture() ||
         (GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_RBUTTON) & 0x8000);
-    const bool atEdge = !blocked && target && GetMonitorInfoW(target, &info) &&
+    bool atEdge = !blocked && target && GetMonitorInfoW(target, &info) &&
         AtMonitorBottomEdge(rectangle(info.rcMonitor), rectangle(info.rcWork),
             static_cast<float>(point.x), static_cast<float>(point.y));
+    if (atEdge && autoHide_) {
+        const auto trigger = std::find_if(remoteTriggers_.begin(), remoteTriggers_.end(), [target](const auto& value) {
+            return value.monitor == target;
+        });
+        if (trigger != remoteTriggers_.end()) {
+            const HWND hit = WindowFromPoint(point);
+            RECT bounds{};
+            atEdge = GetWindowRect(trigger->window, &bounds) && point.x >= bounds.left && point.x < bounds.right &&
+                (hit == trigger->window || hit == window_) && !ExpandedAtBottom(trigger->taskbar, info.rcMonitor.bottom);
+        } else if (BottomAutoHideTaskbar(info)) {
+            // A missing trigger must not fall back to the full edge shared with Explorer.
+            atEdge = false;
+        }
+    }
     const bool fullscreen = atEdge && FullscreenOnMonitor(target);
     if (!options_.profileDirectory.empty()) {
         const UINT_PTR state = blocked ? 1 : !atEdge ? 2 : fullscreen ? 3 : dwellComplete ? 5 : 4;

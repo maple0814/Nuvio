@@ -48,6 +48,14 @@ int main() {
                 }
                 const auto hidden = dock::ComputeLayout(count, metrics, width, height, std::nullopt, 0, 1);
                 Require(Near(hidden.shelf.top, height - 2), "Hidden edge trigger position");
+                Require(Near(hidden.trigger.bottom, height) && Near(hidden.trigger.top, height - 2),
+                    "Hidden trigger stays on the bottom two DIP");
+                Require(Near(hidden.trigger.left + hidden.trigger.right, width), "Hidden trigger stays centered");
+                Require(hidden.trigger.left > hidden.shelf.left && hidden.trigger.right < hidden.shelf.right,
+                    "Hidden trigger uses the visible line inset");
+                const auto sharedTrigger = dock::HiddenTriggerBounds(hidden, 200);
+                Require(sharedTrigger.right - sharedTrigger.left <= 200.001f &&
+                    Near(sharedTrigger.left + sharedTrigger.right, width), "Shared taskbar edge reserves both sides");
             }
         }
         metrics = dock::Metrics{};
@@ -129,6 +137,7 @@ int main() {
         Require(Near(clockOnly.clock.left - clockOnly.shelf.left, metrics.padding) &&
             Near(clockOnly.shelf.right - clockOnly.clock.right, metrics.padding) && clockOnly.clockSeparatorX < 0,
             "Clock-only shelf has symmetric padding and no separator");
+        Require(clockOnly.trigger.right > clockOnly.trigger.left, "Clock-only Dock retains its edge trigger");
         auto compactMetrics = metrics;
         compactMetrics.iconSize = 6;
         const auto compact = dock::ComputeLayout(9, compactMetrics, dock::FrameWidth(9, compactMetrics),

@@ -641,6 +641,14 @@ void CALLBACK WindowEvents::OnEvent(HWINEVENTHOOK, DWORD event, HWND window,
         return;
     }
     if (event >= EVENT_OBJECT_DESTROY && (object != OBJID_WINDOW || child != CHILDID_SELF)) return;
+    if (event == EVENT_OBJECT_LOCATIONCHANGE || event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_HIDE) {
+        wchar_t type[64]{};
+        GetClassNameW(window, type, static_cast<int>(std::size(type)));
+        if (wcscmp(type, L"Shell_TrayWnd") == 0 || wcscmp(type, L"Shell_SecondaryTrayWnd") == 0) {
+            PostMessageW(receiver_, taskbarPositionChangedMessage, 0, reinterpret_cast<LPARAM>(window));
+            return;
+        }
+    }
     if ((event == EVENT_OBJECT_LOCATIONCHANGE || event == EVENT_OBJECT_NAMECHANGE) && window != GetForegroundWindow()) return;
     // Child-control layout changes cannot alter the Dock's app list or fullscreen state.
     if (event >= EVENT_OBJECT_DESTROY) {
