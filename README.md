@@ -27,7 +27,8 @@ Nuvio（原名 WinDock）是 Windows 上的轻量原生 Dock。它可以启动�
 - **打开设置**。右键点 Dock 空白处并选择「设置」，或单击 Nuvio 托盘图标。如果找不到托盘图标，可查看 Windows 任务栏的隐藏图标区。默认界面为英文，可在 **Settings → Appearance → Display language** 切换为中文。
 - **打开或切换应用**。单击图标打开应用或切换到已有窗口。应用有多个窗口时，从弹出的列表选择。按住 `Shift` 单击可请求启动新实例。
 - **固定和整理项目**。将应用、快捷方式、文件或文件夹拖入 Dock 固定。也可在 **设置 → 固定应用 → 添加应用…** 扫描开始菜单或自定义目录，按名称或路径筛选并双击固定。拖动固定图标可排序，拖离 Dock 或使用右键菜单可取消固定。取消固定后，仍在运行的应用会留在中间区域。
-- **调整外观和行为**。Dock 页可调整图标大小、自动隐藏和系统入口。外观页可设置底板材质、颜色、不透明度、边框、圆角和语言。行为页可设置开机自启动、启动显示器、触底跨屏、全屏避让和托盘图标。启用自动隐藏后，将鼠标移到底边可唤出 Dock。Windows 底部任务栏也自动隐藏时，底边中央唤出 Dock，两侧唤出任务栏。沿底边移向两侧会立即收起 Dock，任务栏展开期间暂停 Dock 唤出，包括 Dock 快捷键。
+- **调整外观和行为**。Dock 页可调整图标大小、自动隐藏和系统入口。外观页可设置底板材质、颜色、不透明度、边框、圆角和语言。行为页可设置开机自启动、启动显示器、触底跨屏、全屏避让和托盘图标。
+- **选择触底方式**。在 **设置 → Dock** 开启「自动隐藏 Windows 任务栏」后，默认使用「分区唤出」。底边中央唤出 Dock，移向两侧会收起 Dock 并唤出任务栏。选择「仅唤出 Dock」后，整条底边都只唤出 Dock，包括左右下角。关闭触底跨屏时，在任一屏幕触底都会唤出固定屏幕上的 Dock。两种模式下都可以按 Win 键打开开始菜单，任务栏展开期间会暂停唤出隐藏的 Dock。
 - **显示时间和唤出 Dock**。在 Dock 页开启时钟后，可选择左右位置和星期全称或简称。上行显示到秒，下行显示日期和星期。行为页可设置唤出快捷键，默认为 `Ctrl + Alt + D`。
 - **查看帮助和退出**。在 **设置 → 帮助与关于 → 操作帮助…** 查看软件内的中英文帮助。右键点 Dock 空白处或托盘图标，选择「退出 Nuvio」。
 
@@ -106,6 +107,7 @@ Nuvio 使用 C++20 和 Win32。Direct2D 绘制 Dock 与设置界面，DirectWrit
 
 - 核心设置位于 `prototype.ini` 的 `[Dock]` 下。应用搜索使用 `QuickSearchEnabled`、`SearchHorizontal`、`SearchWidth`、`SearchTheme`、`SearchHotkeyModifiers`、`SearchHotkeyKey` 和 `SearchAppDirectory`。应用元数据保存到 `quick-search-v2.cache`，后台读取与校验。剪贴板使用 `SearchClipboardEnabled`、`ClipboardHistoryDirectory` 与独立的 `ClipboardHotkeyModifiers`、`ClipboardHotkeyKey`。`ClipboardPosition` 的 0–4 依次对应左上角、右上角、左下角、右下角（默认）和屏幕中央。`ClipboardRetentionDays` 和 `ClipboardRetentionMiB` 分别以天和 MiB 为单位，`0` 表示不限。
 - `ShowSettingsItem` 和 `ShowDesktopItem` 控制两个系统入口。`ShowTrayIcon` 和 `FollowMouseMonitor` 默认开启。鼠标触底触发的目标显示器只在本次运行中使用，`Monitor` 仍作为启动位置和屏幕断开时的回退位置。
+- `HideWindowsTaskbar=1` 时，`TaskbarDockOnly=0` 表示分区唤出（默认），`1` 表示仅唤出 Dock。关闭自动隐藏 Windows 任务栏会保留触底方式，退出 Nuvio 会恢复原来的任务栏设置。
 - `pins.ini` 使用版本 1。升级时保留原有固定项，将旧自定义文件夹入口转为普通固定项，并用 `FolderShortcutMigrated=1` 记录迁移。配置优先用临时文件替换，固定项在遇到跨设备错误时改用带 `pins.ini.bak` 备份的复制流程。遇到未知配置版本时会报告错误并保留原文件。
 
 ### 测试与性能
@@ -116,7 +118,7 @@ Nuvio 使用 C++20 和 Win32。Direct2D 绘制 Dock 与设置界面，DirectWrit
 
 运行 `powershell -STA -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-quick-search.ps1 -ClipboardOnly` 验证独立快捷键和 SVG 入口。在专用测试会话中加上 `-ClipboardFixture`，可验证后台捕获、图片回填和右键操作。使用 `-ClipboardFixture` 会覆盖系统剪贴板。
 
-运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-ui.ps1 -Suite taskbar-autohide` 验证 Dock 与 Windows 底部自动隐藏任务栏的中央和两侧触发、全屏恢复、Win 键退让、设置切换及双屏往返。脚本还会模拟 `TaskbarCreated` 通知，测试结束时恢复系统任务栏设置、鼠标位置和前台窗口。
+运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-ui.ps1 -Suite taskbar-autohide` 验证分区和仅 Dock 两种触底方式，覆盖底边中央、两侧及角落、全屏恢复、Win 键退让、设置切换、重启和双屏往返。脚本还会模拟 `TaskbarCreated` 通知，测试结束时恢复系统任务栏设置、鼠标位置和前台窗口。
 
 `out\build\release\dock_quick_search_tests.exe` 使用 500 条日志（450 条多行 Unicode 文本、50 张 PNG），自动验收日志加载、打开面板到绘制首屏、关键词与日期和类型组合筛选，单项限时 1 秒。面板测试在隔离的 Windows 窗口站中运行。
 
