@@ -263,7 +263,7 @@ function Assert-PanelLayout($panel, [string]$stage) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
         $toggles = @(213,245,248,250,265,280,300,330,353,371,381,383,384,386,387,398,403)
-        $captions = @(200,201,202,204,205,206,207,208,215,216,219,234,241,242,252,253,254,255,256,257,258,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385,389,390,391,394,411,413,415) + $toggles
+        $captions = @(200,201,202,204,205,206,207,208,215,216,219,234,241,242,246,252,253,254,255,256,257,258,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385,389,390,391,394,411,413,415,418,419,420) + $toggles
         if ($id -in $captions) {
             $inset = if ($id -ge 200 -and $id -le 208) { 46 } elseif ($id -in $toggles) { 53 } elseif ($id -in @(255,256)) { 92 } elseif ($id -in @(219,394)) { 32 } elseif ($id -in @(234,312)) { 0 } else { 2 }
             $captionWidth = [WinDockSettingsProbe]::CaptionWidth([WinDockSettingsProbe]::GetDlgItem($panel,$id))
@@ -768,6 +768,7 @@ $saved.FollowMouseMonitor = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock',
 $saved.Monitor = [WinDockSettingsProbe]::ReadIni($config, 'Dock', 'Monitor')
 $saved.Language = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'Language', 0, $config)
 $saved.HideWindowsTaskbar = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'HideWindowsTaskbar', 0, $config)
+$saved.TaskbarDockOnly = [WinDockSettingsProbe]::GetPrivateProfileInt('Dock', 'TaskbarDockOnly', 0, $config)
 $startupRunPath = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $savedStartupValue = $null
 $savedStartupKind = $null
@@ -809,6 +810,9 @@ try {
     Assert ($windowTitle.ToString() -eq $expectedTitle) 'The saved language was not applied when opening settings.'
     Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel, 210))) 'Default Dock page is missing.'
     Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel, 245))) 'Windows taskbar auto-hide control is missing.'
+    foreach ($id in @(246,418,419,420)) {
+        Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,$id))) "Bottom edge control $id is missing."
+    }
     foreach ($id in @(371,372,373,374,375,376,377)) {
         Assert ([WinDockSettingsProbe]::IsWindowVisible([WinDockSettingsProbe]::GetDlgItem($panel,$id))) "Dock clock control $id is missing."
     }
@@ -1134,9 +1138,26 @@ try {
     $enabled = Wait-TaskbarFlags ($taskbarBaseline -bor 1)
     Assert $enabled 'Windows taskbar auto-hide was not enabled.'
     Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','HideWindowsTaskbar',0,$config) -eq 1) 'Taskbar auto-hide preference was not saved.'
+    foreach ($mode in @(0,1)) {
+        $button = 419 + $mode
+        Assert ([WinDockSettingsProbe]::IsWindowEnabled([WinDockSettingsProbe]::GetDlgItem($panel,$button))) "Bottom edge mode $mode is disabled."
+        Click $panel $button
+        Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','TaskbarDockOnly',-1,$config) -eq $mode) "Bottom edge mode $mode was not saved."
+        $hint = [Text.StringBuilder]::new(128)
+        [void][WinDockSettingsProbe]::GetWindowText([WinDockSettingsProbe]::GetDlgItem($panel,246),$hint,$hint.Capacity)
+        $expected = if ($mode) { 'entire edge|任意位置' } else { 'center|中央' }
+        Assert ($hint.ToString() -match $expected) "Bottom edge hint did not reflect mode $mode."
+    }
     Click $panel 245
     Assert (Wait-TaskbarFlags $taskbarBaseline) 'Windows taskbar state was not restored after disabling the option.'
-    if ($saved.HideWindowsTaskbar) { Click $panel 245 }
+    foreach ($id in @(419,420)) {
+        Assert (![WinDockSettingsProbe]::IsWindowEnabled([WinDockSettingsProbe]::GetDlgItem($panel,$id))) "Bottom edge button $id remained enabled."
+    }
+    Click $panel 245
+    Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','TaskbarDockOnly',-1,$config) -eq 1) 'Toggling taskbar auto-hide lost the edge preference.'
+    Click $panel (419 + $saved.TaskbarDockOnly)
+    if (!$saved.HideWindowsTaskbar) { Click $panel 245 }
+    Assert (Wait-TaskbarFlags $originalTaskbarFlags) 'Taskbar flags did not return to their initial value.'
     Assert ([WinDockSettingsProbe]::GetPrivateProfileInt('Dock','HideWindowsTaskbar',0,$config) -eq $saved.HideWindowsTaskbar) 'Taskbar preference did not return to its original value.'
     Assert (([WinDockSettingsProbe]::TaskbarState() -band 3) -eq $originalTaskbarFlags) 'Taskbar state differs from the value before this test.'
     Click $panel 201

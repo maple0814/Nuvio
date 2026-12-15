@@ -211,6 +211,7 @@ function Measure-TaskbarInteraction([string]$Name, [int]$X, [int]$Y, [bool]$Expa
     $pointer = [TaskbarAutoHideProbe]::Cursor()
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $overlaps = 0
+    $expandedSamples = 0
     $samples = 0
     $interference = $false
     do {
@@ -218,6 +219,7 @@ function Measure-TaskbarInteraction([string]$Name, [int]$X, [int]$Y, [bool]$Expa
         $actualExpanded = Test-TaskbarExpanded
         $actualHidden = [bool]($state -band 32)
         $actualDisplay = [TaskbarAutoHideProbe]::MonitorFromWindow($script:main, 2)
+        if ($actualExpanded) { $expandedSamples++ }
         if ($actualExpanded -and !$actualHidden -and $actualDisplay -eq $script:primary.Handle) { $overlaps++ }
         $samples++
         $barBounds = [TaskbarAutoHideProbe+Rect]::new()
@@ -231,14 +233,14 @@ function Measure-TaskbarInteraction([string]$Name, [int]$X, [int]$Y, [bool]$Expa
         Start-Sleep -Milliseconds 15
     } while ($clock.ElapsedMilliseconds -lt 1200)
     $focused = [TaskbarAutoHideProbe]::GetForegroundWindow() -eq $script:fixture
-    $passed = $actualExpanded -eq $Expanded -and $actualHidden -eq $DockHidden -and
+    $passed = $actualExpanded -eq $Expanded -and ($Expanded -or !$expandedSamples) -and $actualHidden -eq $DockHidden -and
         $actualDisplay -eq $Display.Handle -and $focused -and $overlaps -eq 0 -and !$interference
     $script:readings.Add([pscustomobject]@{
         follow = $script:follow; name = $Name; passed = $passed; taskbar_expanded = $actualExpanded
         dock_hidden = $actualHidden; focused = $focused; overlaps = $overlaps; samples = $samples; pointer_interference = $interference
-        dock_bounds = $dockBounds; trace = $trace.ToArray()
+        expanded_samples = $expandedSamples; dock_bounds = $dockBounds; trace = $trace.ToArray()
     })
-    Assert-TaskbarCondition $passed "Interaction failed for $Name. Taskbar expanded=$actualExpanded, Dock hidden=$actualHidden, overlaps=$overlaps, pointer interference=$interference."
+    Assert-TaskbarCondition $passed "Interaction failed for $Name. Taskbar expanded=$actualExpanded ($expandedSamples samples), Dock hidden=$actualHidden, overlaps=$overlaps, pointer interference=$interference."
 }
 function Get-TaskbarTriggers {
     [TaskbarAutoHideProbe]::Windows($script:process.Id, 'Nuvio.DockEdgeTrigger')
@@ -261,6 +263,35 @@ function Close-TaskbarSettings {
     [void](Send-TaskbarMessage $script:panel 0x10)
     $script:panel = [IntPtr]::Zero
     Activate-TaskbarFixture
+}
+function Start-TaskbarDock {
+    $script:process = Start-DockTestProcess $exe $profile
+    Wait-DockTestState {
+        $windows = [TaskbarAutoHideProbe]::Windows($script:process.Id, 'WinDock.VisualPrototype')
+        if ($windows.Length) { $script:main = $windows[0]; return $true }
+        $false
+    } 'Dock failed to start.'
+    Activate-TaskbarFixture
+    Wait-DockTestState { [TaskbarAutoHideProbe]::BottomTaskbar($monitor) -eq $taskbar } 'Primary taskbar must be bottom-aligned for this test.'
+    Wait-TaskbarHidden
+}
+function Stop-TaskbarDock {
+    [void][TaskbarAutoHideProbe]::PostMessage($script:main, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+    Assert-TaskbarCondition ($script:process.WaitForExit(5000)) 'Dock failed to close normally.'
+    Assert-TaskbarCondition ($script:process.ExitCode -eq 0) 'Dock exited with an error.'
+    Assert-TaskbarCondition ([TaskbarAutoHideProbe]::TaskbarState() -eq $originalTaskbarState) 'Dock did not restore the Windows taskbar setting.'
+    $script:main = [IntPtr]::Zero
+}
+function Test-TaskbarStartMenu {
+    $script:startMenuOpened = $true
+    [TaskbarAutoHideProbe]::keybd_event(0x5b, 0, 0, [UIntPtr]::Zero)
+    [TaskbarAutoHideProbe]::keybd_event(0x5b, 0, 2, [UIntPtr]::Zero)
+    Wait-DockTestState { (Test-TaskbarExpanded) -and ((Get-TaskbarDockState) -band 32) } 'Win key did not yield the Dock to the system taskbar.'
+    Assert-TaskbarCondition ([bool]((Get-TaskbarDockState) -band 32)) 'Dock covered the taskbar after the Win key.'
+    [TaskbarAutoHideProbe]::keybd_event(0x1b, 0, 0, [UIntPtr]::Zero)
+    [TaskbarAutoHideProbe]::keybd_event(0x1b, 0, 2, [UIntPtr]::Zero)
+    Activate-TaskbarFixture
+    $script:startMenuOpened = $false
 }
 
 $dpiContext = [TaskbarAutoHideProbe]::SetThreadDpiAwarenessContext([IntPtr]::new(-4))
@@ -290,15 +321,7 @@ try {
         [TaskbarAutoHideProbe]::Move($centerX, $interiorY)
         $config = Join-Path $profile 'prototype.ini'
         [IO.File]::WriteAllText($config, "[Dock]`r`nLanguage=0`r`nAutoHide=1`r`nHideWindowsTaskbar=1`r`nFollowMouseMonitor=$follow`r`nShowStatusBar=1`r`nAvoidFullscreen=1`r`nShowTrayIcon=1`r`nMonitor=$($primary.Info.Device)`r`n", [Text.Encoding]::Unicode)
-        $process = Start-DockTestProcess $exe $profile
-        Wait-DockTestState {
-            $windows = [TaskbarAutoHideProbe]::Windows($process.Id, 'WinDock.VisualPrototype')
-            if ($windows.Length) { $script:main = $windows[0]; return $true }
-            $false
-        } 'Dock failed to start.'
-        Activate-TaskbarFixture
-        Wait-DockTestState { [TaskbarAutoHideProbe]::BottomTaskbar($monitor) -eq $taskbar } 'Primary taskbar must be bottom-aligned for this test.'
-        Wait-TaskbarHidden
+        Start-TaskbarDock
         Measure-TaskbarInteraction 'central reveal' $centerX ($monitor.Bottom - 1) $false $false
         Measure-TaskbarInteraction 'move along bottom to left' ($monitor.Left + 10) ($monitor.Bottom - 1) $true $true
         Measure-TaskbarInteraction 'center while taskbar expanded' $centerX ($monitor.Bottom - 1) $true $true
@@ -357,15 +380,7 @@ try {
             Wait-TaskbarHidden
             Measure-TaskbarInteraction 'fullscreen recovery' $centerX ($monitor.Bottom - 1) $false $false
 
-            $startMenuOpened = $true
-            [TaskbarAutoHideProbe]::keybd_event(0x5b, 0, 0, [UIntPtr]::Zero)
-            [TaskbarAutoHideProbe]::keybd_event(0x5b, 0, 2, [UIntPtr]::Zero)
-            Wait-DockTestState { (Test-TaskbarExpanded) -and ((Get-TaskbarDockState) -band 32) } 'Win key did not yield the Dock to the system taskbar.'
-            Assert-TaskbarCondition ([bool]((Get-TaskbarDockState) -band 32)) 'Dock covered the taskbar after the Win key.'
-            [TaskbarAutoHideProbe]::keybd_event(0x1b, 0, 0, [UIntPtr]::Zero)
-            [TaskbarAutoHideProbe]::keybd_event(0x1b, 0, 2, [UIntPtr]::Zero)
-            Activate-TaskbarFixture
-            $startMenuOpened = $false
+            Test-TaskbarStartMenu
 
             foreach ($cycle in 1..3) {
                 foreach ($other in @($displays | Where-Object { $_.Handle -ne $primary.Handle })) {
@@ -377,11 +392,64 @@ try {
                 }
             }
         }
-        [void][TaskbarAutoHideProbe]::PostMessage($main, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
-        Assert-TaskbarCondition ($process.WaitForExit(5000)) 'Dock failed to close normally.'
-        Assert-TaskbarCondition ($process.ExitCode -eq 0) 'Dock exited with an error.'
-        Assert-TaskbarCondition ([TaskbarAutoHideProbe]::TaskbarState() -eq $originalTaskbarState) 'Dock did not restore the Windows taskbar setting.'
-        $main = [IntPtr]::Zero
+
+        Open-TaskbarSettings 200
+        Click-TaskbarSetting 420
+        Close-TaskbarSettings
+        Wait-TaskbarHidden
+        $strips = @(Get-TaskbarTriggers | Where-Object { [TaskbarAutoHideProbe]::MonitorFromWindow($_, 2) -eq $primary.Handle })
+        Assert-TaskbarCondition ($strips.Count -eq 1) 'Dock only needs one primary trigger.'
+        $bounds = [TaskbarAutoHideProbe+Rect]::new()
+        [void][TaskbarAutoHideProbe]::GetWindowRect($strips[0], [ref]$bounds)
+        Assert-TaskbarCondition ($bounds.Left -eq $monitor.Left -and $bounds.Right -eq $monitor.Right -and
+            $bounds.Bottom -eq $monitor.Bottom) 'Dock only did not cover the entire physical edge.'
+        Measure-TaskbarInteraction 'Dock only left corner' $monitor.Left ($monitor.Bottom - 1) $false $false
+        Measure-TaskbarInteraction 'Dock only slide to center' $centerX ($monitor.Bottom - 1) $false $false
+        Measure-TaskbarInteraction 'Dock only slide to right' ($monitor.Right - 1) ($monitor.Bottom - 1) $false $false
+        Wait-TaskbarHidden
+        Measure-TaskbarInteraction 'Dock only right corner' ($monitor.Right - 1) ($monitor.Bottom - 1) $false $false
+        Test-TaskbarStartMenu
+        Wait-TaskbarHidden
+        [void](Send-TaskbarMessage $main ([TaskbarAutoHideProbe]::RegisterWindowMessage('TaskbarCreated')))
+        Start-Sleep -Milliseconds 500
+        Activate-TaskbarFixture
+        Wait-TaskbarHidden
+        Measure-TaskbarInteraction 'Dock only center' $centerX ($monitor.Bottom - 1) $false $false
+        foreach ($other in @($displays | Where-Object { $_.Handle -ne $primary.Handle })) {
+            Wait-TaskbarHidden
+            $destination = if ($follow) { $other } else { $primary }
+            Measure-TaskbarInteraction 'Dock only secondary corner' ($other.Info.Bounds.Left + 5) ($other.Info.Bounds.Bottom - 1) $false $false $destination
+            Wait-TaskbarHidden
+            Measure-TaskbarInteraction 'Dock only primary return' ($monitor.Left + 5) ($monitor.Bottom - 1) $false $false
+        }
+        Wait-TaskbarHidden
+        Stop-TaskbarDock
+        Start-TaskbarDock
+        Measure-TaskbarInteraction 'Dock only after restart' ($monitor.Right - 10) ($monitor.Bottom - 1) $false $false
+        Open-TaskbarSettings 200
+        Click-TaskbarSetting 213
+        Close-TaskbarSettings
+        Wait-DockTestState { !(Test-TaskbarExpanded) -and !((Get-TaskbarDockState) -band 48) } 'Dock did not stay visible.'
+        Measure-TaskbarInteraction 'Dock only with persistent Dock' ($monitor.Left + 10) ($monitor.Bottom - 1) $false $false
+        Open-TaskbarSettings 200
+        Click-TaskbarSetting 213
+        Click-TaskbarSetting 245
+        Assert-TaskbarCondition ([TaskbarAutoHideProbe]::TaskbarState() -eq $originalTaskbarState) 'Disabling taskbar auto-hide did not restore Windows settings.'
+        if (!($originalTaskbarState -band 1)) {
+            Wait-DockTestState { @(Get-TaskbarTriggers).Count -eq 0 } 'Disabling taskbar auto-hide left a full-width trigger.'
+        }
+        Click-TaskbarSetting 245
+        Close-TaskbarSettings
+        Wait-TaskbarHidden
+        Assert-TaskbarCondition ([bool]([TaskbarAutoHideProbe]::TaskbarState() -band 1)) 'Taskbar did not resume auto-hide after the pointer left the edge.'
+        Measure-TaskbarInteraction 'Dock only after re-enable' ($monitor.Left + 10) ($monitor.Bottom - 1) $false $false
+        Open-TaskbarSettings 200
+        Click-TaskbarSetting 419
+        Close-TaskbarSettings
+        Wait-TaskbarHidden
+        Measure-TaskbarInteraction 'split restored' ($monitor.Right - 10) ($monitor.Bottom - 1) $true $true
+        Wait-TaskbarHidden
+        Stop-TaskbarDock
     }
     $completed = $true
 } finally {
