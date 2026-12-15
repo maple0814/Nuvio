@@ -28,6 +28,14 @@ bool AboveTaskbar(HWND window, HWND bar) {
 
 LRESULT CALLBACK RemoteTriggerProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (message == WM_MOUSEMOVE || message == WM_MOUSELEAVE) {
+        if (message == WM_MOUSEMOVE) {
+            TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, window, 0};
+            TrackMouseEvent(&tracking);
+        }
+        PostMessageW(GetWindow(window, GW_OWNER), dockEdgePointerMessage, 0, 0);
+        return 0;
+    }
     if (message == WM_NCHITTEST) {
         const HWND bar = reinterpret_cast<HWND>(GetWindowLongPtrW(window, GWLP_USERDATA));
         RECT bounds{};
@@ -132,9 +140,14 @@ bool App::TaskbarExpanded() const {
     return ExpandedAtBottom(bottomTaskbar_, taskbarMonitorBounds_.bottom);
 }
 
+bool App::DockOnlyEdge() const {
+    return hideWindowsTaskbar_ && taskbarDockOnly_;
+}
+
 void App::ConfigureRemoteTriggers(HMONITOR current) {
+    const bool dockOnly = DockOnlyEdge();
     std::vector<HMONITOR> candidates;
-    if (autoHide_ && followMouseMonitor_ && !options_.smokeTest) {
+    if (!options_.smokeTest && (dockOnly || (autoHide_ && followMouseMonitor_))) {
         EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM data) -> BOOL {
             reinterpret_cast<std::vector<HMONITOR>*>(data)->push_back(monitor);
             return TRUE;
@@ -169,18 +182,21 @@ void App::ConfigureRemoteTriggers(HMONITOR current) {
         if (!strip) continue;
         // Keep the same hit surface through a monitor handoff. Replacing it while
         // the cursor is stationary at the bottom can briefly expose Explorer.
-        if (!SetLayeredWindowAttributes(strip, 0, monitor == current ? 1 : 130, LWA_ALPHA)) {
+        if (!SetLayeredWindowAttributes(strip, 0, monitor == current || dockOnly ? 1 : 130, LWA_ALPHA)) {
             DestroyWindow(strip);
             continue;
         }
         SetWindowLongPtrW(strip, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(bar));
         const int dpi = static_cast<int>(GetDpiForWindow(bar));
-        const float shelfWidth = BaseWidth(icons_.size(), metrics_);
-        const float triggerWidth = shelfWidth - 2 * std::min(20.0f, shelfWidth * 0.25f);
-        const int width = std::max(1, std::min(static_cast<int>(info.rcMonitor.right - info.rcMonitor.left) / 2,
-            static_cast<int>(std::ceil(triggerWidth * static_cast<float>(dpi) / 96.0f))));
+        int width = info.rcMonitor.right - info.rcMonitor.left;
+        int x = info.rcMonitor.left;
+        if (!dockOnly) {
+            const float shelfWidth = BaseWidth(icons_.size(), metrics_);
+            const float triggerWidth = shelfWidth - 2 * std::min(20.0f, shelfWidth * 0.25f);
+            width = std::max(1, std::min(width / 2, static_cast<int>(std::ceil(triggerWidth * dpi / 96.0f))));
+            x = (info.rcWork.left + info.rcWork.right - width) / 2;
+        }
         const int height = std::max(2, MulDiv(2, dpi, 96));
-        const int x = (info.rcWork.left + info.rcWork.right - width) / 2;
         const UINT visibility = FullscreenOnMonitor(monitor) || ExpandedAtBottom(bar, info.rcMonitor.bottom)
             ? SWP_HIDEWINDOW : SWP_SHOWWINDOW;
         if (!SetWindowPos(strip, HWND_TOPMOST, x, info.rcMonitor.bottom - height, width, height,
@@ -235,7 +251,7 @@ void App::UpdateHiddenTrigger() {
 }
 
 void App::CheckMonitorEdge(bool dwellComplete) {
-    if (!followMouseMonitor_ || !monitorInputRegistered_ || options_.smokeTest) return;
+    if ((!followMouseMonitor_ && !DockOnlyEdge()) || options_.smokeTest) return;
     POINT point{};
     MONITORINFO info{sizeof(MONITORINFO), {}, {}, 0};
     const bool pointerAvailable = GetCursorPos(&point) != FALSE;
@@ -247,7 +263,10 @@ void App::CheckMonitorEdge(bool dwellComplete) {
     bool atEdge = !blocked && target && GetMonitorInfoW(target, &info) &&
         AtMonitorBottomEdge(rectangle(info.rcMonitor), rectangle(info.rcWork),
             static_cast<float>(point.x), static_cast<float>(point.y));
-    if (atEdge && autoHide_) {
+    // A fixed Dock can be summoned from another display, but still yields to
+    // the taskbar and fullscreen apps on its own display.
+    if (!followMouseMonitor_ && (fullscreen_ || TaskbarExpanded())) atEdge = false;
+    if (atEdge && (autoHide_ || DockOnlyEdge())) {
         const auto trigger = std::find_if(remoteTriggers_.begin(), remoteTriggers_.end(), [target](const auto& value) {
             return value.monitor == target;
         });
@@ -285,8 +304,8 @@ void App::CheckMonitorEdge(bool dwellComplete) {
     if (!dwellComplete) return;
     KillTimer(window_, monitorEdgeTimer);
     edgeReveal_ = true;
-    followedMonitor_ = target;
-    const bool moving = MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST) != target;
+    if (followMouseMonitor_) followedMonitor_ = target;
+    const bool moving = followMouseMonitor_ && MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST) != target;
     if (moving) {
         KillTimer(window_, 3);
         tracking_ = mouseActive_ = false;

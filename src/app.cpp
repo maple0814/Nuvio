@@ -32,6 +32,7 @@ constexpr UINT_PTR updateTimer = 9;
 constexpr UINT_PTR dockClockTimer = 10;
 constexpr UINT_PTR statusBarTimer = 11;
 constexpr UINT_PTR attentionTimer = 12;
+constexpr UINT_PTR taskbarHideTimer = 13;
 constexpr UINT updateIntervalMs = 24 * 60 * 60 * 1000;
 constexpr float dockClockWidth = 128.0f;
 constexpr UINT applicationChanged = WM_APP + 1;
@@ -154,6 +155,21 @@ bool ClearTaskbarRecoveryRecord(const std::filesystem::path& configPath) {
     WritePrivateProfileStringW(L"Dock", L"TaskbarOverride", L"0", configPath.c_str());
     WritePrivateProfileStringW(nullptr, nullptr, nullptr, configPath.c_str());
     return GetPrivateProfileIntW(L"Dock", L"TaskbarOverride", 1, configPath.c_str()) == 0;
+}
+
+bool PointerOverTaskbar(HWND primary) {
+    POINT cursor{};
+    if (!GetCursorPos(&cursor)) return false;
+    const auto containsCursor = [cursor](HWND bar) {
+        RECT bounds{};
+        return IsWindowVisible(bar) && GetWindowRect(bar, &bounds) && PtInRect(&bounds, cursor);
+    };
+    if (containsCursor(primary)) return true;
+    HWND secondary = nullptr;
+    while ((secondary = FindWindowExW(nullptr, secondary, L"Shell_SecondaryTrayWnd", nullptr))) {
+        if (containsCursor(secondary)) return true;
+    }
+    return false;
 }
 
 void FormatDockClock(Language language, bool fullWeekday, wchar_t (&timeText)[9], wchar_t (&dateWeekdayText)[40]) {
@@ -397,6 +413,7 @@ void App::LoadSettings() {
     language_ = language == static_cast<int>(Language::Chinese) ? Language::Chinese : Language::English;
     autoHide_ = GetPrivateProfileIntW(L"Dock", L"AutoHide", 0, configPath_.c_str()) != 0;
     hideWindowsTaskbar_ = GetPrivateProfileIntW(L"Dock", L"HideWindowsTaskbar", 0, configPath_.c_str()) != 0;
+    taskbarDockOnly_ = GetPrivateProfileIntW(L"Dock", L"TaskbarDockOnly", 0, configPath_.c_str()) == 1;
     showTrayIcon_ = GetPrivateProfileIntW(L"Dock", L"ShowTrayIcon", 1, configPath_.c_str()) != 0;
     followMouseMonitor_ = GetPrivateProfileIntW(L"Dock", L"FollowMouseMonitor", 1, configPath_.c_str()) != 0;
     quickSearchEnabled_ = GetPrivateProfileIntW(L"Dock", L"QuickSearchEnabled", 0, configPath_.c_str()) != 0;
@@ -498,14 +515,20 @@ void App::RecoverTaskbarOverride() {
 }
 
 void App::SetTaskbarAutoHide(bool enabled) {
+    KillTimer(window_, taskbarHideTimer);
     if (enabled) {
         if (originalTaskbarState_) return;
-        if (!FindWindowW(L"Shell_TrayWnd", nullptr)) {
-            throw std::runtime_error("The Windows taskbar is unavailable");
-        }
+        const HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr);
+        if (!primary) throw std::runtime_error("The Windows taskbar is unavailable");
         APPBARDATA data{};
         data.cbSize = sizeof(data);
         const UINT original = static_cast<UINT>(SHAppBarMessage(ABM_GETSTATE, &data));
+        // Explorer can stay expanded indefinitely when auto-hide starts under
+        // the pointer. Wait for it to leave before changing the shell state.
+        if (!(original & ABS_AUTOHIDE) && PointerOverTaskbar(primary)) {
+            if (!SetTimer(window_, taskbarHideTimer, 120, nullptr)) throw std::runtime_error("Taskbar timer failed");
+            return;
+        }
         const UINT applied = original | ABS_AUTOHIDE;
         std::filesystem::create_directories(configPath_.parent_path());
         const auto originalText = std::to_wstring(original);
@@ -569,6 +592,7 @@ void App::SaveSettings() {
         {L"Monitor", monitorDevice_}, {L"AvoidFullscreen", avoidFullscreen_ ? L"1" : L"0"},
         {L"Material", material}, {L"AutoHide", autoHide_ ? L"1" : L"0"},
         {L"HideWindowsTaskbar", hideWindowsTaskbar_ ? L"1" : L"0"},
+        {L"TaskbarDockOnly", taskbarDockOnly_ ? L"1" : L"0"},
         {L"ShowTrayIcon", showTrayIcon_ ? L"1" : L"0"},
         {L"QuickSearchEnabled", quickSearchEnabled_ ? L"1" : L"0"},
         {L"SearchClipboardEnabled", clipboardEnabled_ ? L"1" : L"0"},
@@ -1256,7 +1280,6 @@ void App::SetStatusBar(bool enabled) {
 
 int App::Run(HINSTANCE instance) {
     LoadSettings();
-    if (!options_.smokeTest && hideWindowsTaskbar_) SetTaskbarAutoHide(true);
     BOOL clientAnimation = TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &clientAnimation, 0);
     motionEnabled_ = options_.smokeTest || clientAnimation != FALSE;
@@ -1284,6 +1307,7 @@ int App::Run(HINSTANCE instance) {
         nullptr, nullptr, instance, this);
     if (!window_) throw std::runtime_error("Dock window creation failed");
     if (!options_.smokeTest) {
+        if (hideWindowsTaskbar_) SetTaskbarAutoHide(true);
         quickSearch_ = std::make_unique<QuickSearch>(window_, [this](const LaunchEntry& entry, bool newInstance, DWORD& error) {
             return OpenSearchApplication(entry, newInstance, error);
         });
@@ -1292,6 +1316,7 @@ int App::Run(HINSTANCE instance) {
         ApplyHotkey(HotkeyTarget::Dock);
     }
     taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
+    shellTaskbar_ = FindWindowW(L"Shell_TrayWnd", nullptr);
     renderer_.Initialize(window_);
     renderer_.SetAppearance(appearance_);
     if (!options_.smokeTest || options_.trackApplications) {
@@ -1308,7 +1333,7 @@ int App::Run(HINSTANCE instance) {
     Render();
     if (!fullscreen_) ShowWindow(window_, SW_SHOWNOACTIVATE);
     if (!UpdateTrayIcon()) OutputDebugStringW(L"Nuvio could not add its notification icon.\n");
-    if (!ConfigureMonitorInput(followMouseMonitor_)) {
+    if (!ConfigureMonitorInput(followMouseMonitor_ || DockOnlyEdge())) {
         followMouseMonitor_ = false;
         ConfigureRemoteTriggers(SelectedMonitor());
         OutputDebugStringW(L"Nuvio could not register mouse input for display switching.\n");
@@ -1457,7 +1482,7 @@ void App::Render() {
     const auto started = Clock::now();
     layout_ = ComputeLayout(icons_.size(), metrics_, frameWidth_, frameHeight_,
         animatedPointerX_, hover_, hidden_);
-    if (autoHide_ && bottomTaskbar_) {
+    if (autoHide_ && bottomTaskbar_ && !DockOnlyEdge()) {
         layout_.trigger = HiddenTriggerBounds(layout_,
             static_cast<float>(taskbarMonitorBounds_.right - taskbarMonitorBounds_.left) / (2 * scale_));
     }
@@ -1600,7 +1625,7 @@ void App::MouseLeave() {
     KillTimer(window_, labelTimer);
     if (autoHide_ && bottomTaskbar_ && !menuOpen_ && !edgeReveal_) {
         POINT cursor{};
-        if (TaskbarExpanded() || (GetCursorPos(&cursor) && cursor.y >= taskbarMonitorBounds_.bottom - 3 &&
+        if (TaskbarExpanded() || (!DockOnlyEdge() && GetCursorPos(&cursor) && cursor.y >= taskbarMonitorBounds_.bottom - 3 &&
             MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL) == MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST))) {
             hiddenTarget_ = hidden_ = 1;
             hover_ = 0;
@@ -2378,15 +2403,24 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == taskbarCreated_ && taskbarCreated_) {
         if (!UpdateTrayIcon(true)) OutputDebugStringW(L"Nuvio could not restore its notification icon.\n");
         if (systemTray_) systemTray_->Refresh();
-        // Explorer discards all appbar registrations when it restarts.
-        const bool wasConfiguring = std::exchange(configuringStatusBars_, true);
-        for (auto& bar : statusBars_) {
-            if (std::exchange(bar->registered, false)) SHAppBarMessage(ABM_REMOVE, &bar->appBar);
+        // Duplicate notifications can arrive with the same Explorer window.
+        // Removing live appbars makes Explorer move its edge above our trigger.
+        const HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr);
+        if (primary != shellTaskbar_) {
+            shellTaskbar_ = primary;
+            const bool wasConfiguring = std::exchange(configuringStatusBars_, true);
+            for (auto& bar : statusBars_) {
+                if (std::exchange(bar->registered, false)) SHAppBarMessage(ABM_REMOVE, &bar->appBar);
+            }
+            configuringStatusBars_ = wasConfiguring;
         }
-        configuringStatusBars_ = wasConfiguring;
         if (originalTaskbarState_) {
-            APPBARDATA data{}; data.cbSize = sizeof(data); data.lParam = appliedTaskbarState_;
-            SHAppBarMessage(ABM_SETSTATE, &data);
+            APPBARDATA data{};
+            data.cbSize = sizeof(data);
+            if (!(SHAppBarMessage(ABM_GETSTATE, &data) & ABS_AUTOHIDE)) {
+                data.lParam = appliedTaskbarState_;
+                SHAppBarMessage(ABM_SETSTATE, &data);
+            }
         }
         WatchRecycleBin(); RefreshRecycleBin();
         SetTimer(window_, displayTimer, 250, nullptr);
@@ -2398,6 +2432,10 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
         return (renderer_.IconsReady() ? 1 : 0) | (animationTimer_ ? 2 : 0) | (mouseActive_ ? 4 : 0) |
             (edgeReveal_ ? 8 : 0) | (hiddenTarget_ == 1 ? 16 : 0) | (hidden_ == 1 ? 32 : 0) |
             (TaskbarExpanded() ? 64 : 0) | (bottomTaskbar_ ? 128 : 0);
+    case dockEdgePointerMessage:
+        // Coalesce strip and raw mouse events. The strip also works when raw input is unavailable.
+        if (!monitorCheckPending_) monitorCheckPending_ = SetTimer(window_, monitorPositionTimer, 16, nullptr) != 0;
+        return 0;
     case WM_INPUT: {
         RAWINPUT input{};
         UINT bytes = sizeof(input);
@@ -2557,6 +2595,11 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
             KillTimer(window_, monitorPositionTimer);
             monitorCheckPending_ = false;
             CheckMonitorEdge();
+        } else if (wparam == taskbarHideTimer) {
+            if (hideWindowsTaskbar_ && !originalTaskbarState_) {
+                SetTaskbarAutoHide(true);
+                if (originalTaskbarState_) SetTimer(window_, displayTimer, 100, nullptr);
+            }
         } else if (wparam == updateTimer) StartUpdateCheck();
         else if (wparam == dockClockTimer) {
             if (showDockClock_ && !fullscreen_ && hidden_ < 0.999f) Render();

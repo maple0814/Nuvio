@@ -23,6 +23,7 @@
 
 namespace dock {
 inline constexpr UINT activateSettingsMessage = WM_APP + 44;
+inline constexpr UINT dockEdgePointerMessage = WM_APP + 62;
 inline constexpr std::array<COLORREF, 5> statusBarBackgroundPresets{
     RGB(220, 226, 236), RGB(104, 112, 126), RGB(43, 49, 60), RGB(56, 116, 170), RGB(154, 104, 132)
 };
@@ -192,6 +193,7 @@ private:
     bool FullscreenOnMonitor(HMONITOR monitor) const;
     HMONITOR SelectedMonitor() const;
     bool ConfigureMonitorInput(bool enabled);
+    bool DockOnlyEdge() const;
     static HWND BottomAutoHideTaskbar(const MONITORINFO& monitor);
     bool TaskbarExpanded() const;
     void UpdateHiddenTrigger();
@@ -266,6 +268,7 @@ private:
     bool initializing_ = true, closeRequested_ = false;
     bool shuttingDown_ = false;
     UINT taskbarCreated_ = 0;
+    HWND shellTaskbar_ = nullptr;
     HICON trayIcon_ = nullptr;
     bool trayIconAdded_ = false, trayIconVersion4_ = false;
     std::vector<std::unique_ptr<StatusBar>> statusBars_;
@@ -309,6 +312,7 @@ private:
     bool settingsDirty_ = false;
     bool autoHide_ = false, mouseActive_ = false, tracking_ = false, menuOpen_ = false;
     bool hideWindowsTaskbar_ = false;
+    bool taskbarDockOnly_ = false;
     bool showTrayIcon_ = true;
     bool showSettings_ = true;
     bool showDesktop_ = false;

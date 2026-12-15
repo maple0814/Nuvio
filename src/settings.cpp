@@ -62,6 +62,7 @@ enum ControlId {
     showStatusBarApplicationCheck, showStatusBarWindowTitleCheck,
     retentionDaysLabel = 411, retentionDays, retentionSizeLabel, retentionSize,
     clipboardPositionLabel, clipboardPosition, clipboardPositionHint,
+    taskbarEdgeLabel, taskbarSplit, taskbarDockOnly,
     statusTrayIconFirst = 1000
 };
 // Keep existing page/control IDs stable. Page 2 contains the top status bar.
@@ -74,7 +75,7 @@ constexpr NavigationGroup navigationGroups[]{
     {0, L"Features", L"功能"}, {3, L"Interface", L"界面"}, {5, L"Other", L"其他"}
 };
 struct SettingsBand { int top, bottom; };
-constexpr SettingsBand dockControls{32, 178}, dockShortcuts{218, 274}, dockFeatures{314, 432};
+constexpr SettingsBand dockControls{32, 201}, dockShortcuts{236, 284}, dockFeatures{319, 432};
 constexpr SettingsBand dockSystemPage{32, 136};
 constexpr SettingsBand appearanceSurface{32, 170}, appearanceMetrics{210, 344}, appearanceLanguage{364, 432};
 constexpr SettingsBand statusVisibility{32, 282}, statusSurface{322, 466};
@@ -677,7 +678,10 @@ void App::CreateSettingsPageControls(HWND window) {
         addTrackbar(sizeTrack, strings.sizeLabel, 36, 72);
         create(L"BUTTON", strings.autoHideLabel, WS_TABSTOP | BS_AUTOCHECKBOX, autoHideCheck);
         create(L"BUTTON", strings.hideTaskbarLabel, WS_TABSTOP | BS_AUTOCHECKBOX, hideTaskbarCheck);
-        create(L"STATIC", strings.hideTaskbarHint, SS_LEFT, hideTaskbarHint);
+        create(L"STATIC", strings.taskbarEdgeLabel, SS_LEFT, taskbarEdgeLabel);
+        create(L"BUTTON", strings.taskbarEdgeModes[0], WS_TABSTOP | BS_OWNERDRAW, taskbarSplit);
+        create(L"BUTTON", strings.taskbarEdgeModes[1], WS_TABSTOP | BS_OWNERDRAW, taskbarDockOnly);
+        create(L"STATIC", L"", SS_LEFT, hideTaskbarHint);
         create(L"BUTTON", language_ == Language::Chinese ? L"固定应用" : L"Pinned apps", WS_TABSTOP | BS_PUSHBUTTON, dockPinnedButton);
         create(L"BUTTON", strings.systemItemsLabel, WS_TABSTOP | BS_PUSHBUTTON, dockSystemButton);
         create(L"BUTTON", strings.showDockClockLabel, WS_TABSTOP | BS_AUTOCHECKBOX, showDockClockCheck);
@@ -987,10 +991,12 @@ void App::LayoutSettings(HWND window, int previousScroll) {
     switch (settingsPage_) {
     case 0: {
         heading(firstSectionLabel, dockControls);
-        sliderRow(sizeLabel, sizeTrack, sizeValue, dockControls.top + 7);
-        switchRow(autoHideCheck, dockControls.top + 50);
-        switchRow(hideTaskbarCheck, dockControls.top + 88);
-        place(hideTaskbarHint, contentLeft, dockControls.top + 118, contentWidth, 20);
+        sliderRow(sizeLabel, sizeTrack, sizeValue, dockControls.top + 4);
+        switchRow(autoHideCheck, dockControls.top + 40);
+        switchRow(hideTaskbarCheck, dockControls.top + 76);
+        place(taskbarEdgeLabel, contentLeft, dockControls.top + 111, contentWidth - controlWidth - 8, rowHeight);
+        choices(taskbarSplit, 2, dockControls.top + 111);
+        place(hideTaskbarHint, contentLeft, dockControls.top + 143, contentWidth, 20);
 
         heading(secondSectionLabel, dockShortcuts);
         const int columnWidth = (pageWidth - 12) / 2;
@@ -1002,10 +1008,10 @@ void App::LayoutSettings(HWND window, int previousScroll) {
         const int featureWidth = columnWidth - 2 * inset;
         place(showDockClockCheck, contentLeft, dockFeatures.top + 6, featureWidth, rowHeight);
         place(showStatusBarCheck, right - featureWidth, dockFeatures.top + 6, featureWidth, rowHeight);
-        place(dockClockPlacementLabel, contentLeft, dockFeatures.top + 46, contentWidth - controlWidth - 8, rowHeight);
-        choices(dockClockLeft, 2, dockFeatures.top + 46);
-        place(dockClockWeekdayLabel, contentLeft, dockFeatures.top + 81, contentWidth - controlWidth - 8, rowHeight);
-        choices(dockClockWeekdayShort, 2, dockFeatures.top + 81);
+        place(dockClockPlacementLabel, contentLeft, dockFeatures.top + 42, contentWidth - controlWidth - 8, rowHeight);
+        choices(dockClockLeft, 2, dockFeatures.top + 42);
+        place(dockClockWeekdayLabel, contentLeft, dockFeatures.top + 77, contentWidth - controlWidth - 8, rowHeight);
+        choices(dockClockWeekdayShort, 2, dockFeatures.top + 77);
         break;
     }
     case 3:
@@ -1360,8 +1366,8 @@ void App::PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect
     };
     switch (settingsPage_) {
     case 0: {
-        drawGroup(dockControls, {44, 86});
-        drawGroup(dockFeatures, {41});
+        drawGroup(dockControls, {37, 73});
+        drawGroup(dockFeatures, {39});
         const float middle = (pageLeft + pageRight) / 2;
         canvas.Line(middle, pageTop + dockFeatures.top + 10, middle, pageTop + dockFeatures.top + 32, border);
         break;
@@ -1601,16 +1607,19 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
     const bool statusMaterial = id >= statusMaterialSolid && id <= statusMaterialClear;
     const bool clockPlacement = id == dockClockLeft || id == dockClockRight;
     const bool clockWeekday = id == dockClockWeekdayShort || id == dockClockWeekdayFull;
+    const bool taskbarEdge = id == taskbarSplit || id == taskbarDockOnly;
     const bool selectedLayout = id == (searchHorizontal_ ? quickHorizontal : quickVertical);
     const bool searchTheme = id >= quickThemeSystem && id <= quickThemeDark;
     const int activeNavigationPage = settingsPage_ == 3 || settingsPage_ == 6 ? 0 : settingsPage_;
     const bool selected = (statusMaterial && id - statusMaterialSolid == static_cast<int>(statusBarAppearance_.material)) ||
         selectedLayout || (searchTheme && id - quickThemeSystem == static_cast<int>(searchTheme_)) ||
+        id == (taskbarDockOnly_ ? taskbarDockOnly : taskbarSplit) ||
         id == (dockClockOnLeft_ ? dockClockLeft : dockClockRight) ||
         id == (dockClockFullWeekday_ ? dockClockWeekdayFull : dockClockWeekdayShort) ||
         (material ? id - materialSolid == static_cast<int>(appearance_.material) : tab ? id - tabDock == activeNavigationPage : language &&
         ((id == languageEnglish && language_ == Language::English) || (id == languageChinese && language_ == Language::Chinese)));
-    const bool segmented = language || material || statusMaterial || searchTheme || clockPlacement || clockWeekday || id == quickVertical || id == quickHorizontal;
+    const bool segmented = language || material || statusMaterial || searchTheme || taskbarEdge ||
+        clockPlacement || clockWeekday || id == quickVertical || id == quickHorizontal;
     const bool primary = !disabled && (id == addAppsButton || id == pinInstalledApp || id == quickTry || id == clipboardTry);
     constexpr float radius = 7;
     if (tab) {
@@ -1648,8 +1657,10 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
         return;
     }
     if (segmented) {
-        const bool first = id == statusMaterialSolid || id == languageEnglish || id == materialSolid || id == quickThemeSystem || id == quickVertical || id == dockClockLeft || id == dockClockWeekdayShort;
-        const bool last = id == statusMaterialClear || id == languageChinese || id == materialClear || id == quickThemeDark || id == quickHorizontal || id == dockClockRight || id == dockClockWeekdayFull;
+        const bool first = id == statusMaterialSolid || id == languageEnglish || id == materialSolid || id == quickThemeSystem ||
+            id == quickVertical || id == dockClockLeft || id == dockClockWeekdayShort || id == taskbarSplit;
+        const bool last = id == statusMaterialClear || id == languageChinese || id == materialClear || id == quickThemeDark ||
+            id == quickHorizontal || id == dockClockRight || id == dockClockWeekdayFull || id == taskbarDockOnly;
         const auto rail = D2D1::RectF(first ? 0 : -radius, 0, last ? width : width + radius, height);
         canvas.Round(rail, radius, railFill);
         if (settingsTheme::highContrast) canvas.Rim(rail, radius, border);
@@ -1772,6 +1783,14 @@ void App::UpdateSettingsControls() {
     }
     if (const HWND control = Control(settingsWindow_, hideTaskbarCheck)) {
         SendMessageW(control, BM_SETCHECK, hideWindowsTaskbar_ ? BST_CHECKED : BST_UNCHECKED, 0);
+        const auto& strings = Texts(language_);
+        SetWindowTextW(Control(settingsWindow_, hideTaskbarHint), hideWindowsTaskbar_
+            ? strings.taskbarEdgeHints[taskbarDockOnly_ ? 1 : 0] : strings.hideTaskbarHint);
+        for (int id : {taskbarEdgeLabel, taskbarSplit, taskbarDockOnly}) {
+            const HWND item = Control(settingsWindow_, id);
+            EnableWindow(item, hideWindowsTaskbar_);
+            InvalidateRect(item, nullptr, FALSE);
+        }
     }
     if (const HWND control = Control(settingsWindow_, showSettingsCheck)) {
         SendMessageW(control, BM_SETCHECK, showSettings_ ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -2172,7 +2191,9 @@ void App::UpdateSettingsLanguage() {
     set(radiusTrack, strings.radiusLabel);
     set(autoHideCheck, strings.autoHideLabel);
     set(hideTaskbarCheck, strings.hideTaskbarLabel);
-    set(hideTaskbarHint, strings.hideTaskbarHint);
+    set(taskbarEdgeLabel, strings.taskbarEdgeLabel);
+    set(taskbarSplit, strings.taskbarEdgeModes[0]);
+    set(taskbarDockOnly, strings.taskbarEdgeModes[1]);
     set(systemItemsLabel, strings.systemItemsLabel);
     set(showSettingsCheck, strings.showSettingsLabel);
     set(showDesktopCheck, strings.showDesktopLabel);
@@ -2725,7 +2746,7 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             const bool previous = followMouseMonitor_;
             const HMONITOR previousMonitor = followedMonitor_;
             followMouseMonitor_ = SendMessageW(Control(window, followMouseMonitorCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
-            if (!ConfigureMonitorInput(followMouseMonitor_)) {
+            if (!ConfigureMonitorInput(followMouseMonitor_ || DockOnlyEdge())) {
                 followMouseMonitor_ = previous;
                 UpdateSettingsControls();
                 SetWindowTextW(Control(window, feedbackText), Texts(language_).monitorFollowUnavailable);
@@ -2739,7 +2760,7 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             try { CommitPanelSettings(); }
             catch (...) {
                 followMouseMonitor_ = previous;
-                ConfigureMonitorInput(previous);
+                ConfigureMonitorInput(previous || DockOnlyEdge());
                 followedMonitor_ = previousMonitor;
                 ConfigureWindow(SelectedMonitor());
                 UpdateFullscreen(); Render(); UpdateSettingsControls();
@@ -2808,25 +2829,37 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             EnsureAnimation();
             UpdateTaskbarInteraction();
             CommitPanelSettings();
-        } else if (id == hideTaskbarCheck) {
-            const bool requested = SendMessageW(Control(window, hideTaskbarCheck), BM_GETCHECK, 0, 0) == BST_CHECKED;
-            if (requested != hideWindowsTaskbar_) {
-                const bool previous = hideWindowsTaskbar_;
-                try {
-                    SetTaskbarAutoHide(requested);
-                    hideWindowsTaskbar_ = requested;
-                    ConfigureWindow(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST));
-                    Render();
-                    settingsDirty_ = true;
-                    CommitPanelSettings();
-                } catch (...) {
-                    try { SetTaskbarAutoHide(previous); } catch (...) {}
-                    hideWindowsTaskbar_ = previous;
-                    UpdateSettingsControls();
-                    ConfigureWindow(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST));
-                    Render();
-                    throw;
+        } else if (id == hideTaskbarCheck || id == taskbarSplit || id == taskbarDockOnly) {
+            const bool toggle = id == hideTaskbarCheck;
+            if (!toggle && !hideWindowsTaskbar_) return 0;
+            bool& option = toggle ? hideWindowsTaskbar_ : taskbarDockOnly_;
+            const bool previous = option;
+            const bool requested = toggle ? SendMessageW(Control(window, id), BM_GETCHECK, 0, 0) == BST_CHECKED : id == taskbarDockOnly;
+            if (requested == previous) return 0;
+            const auto refresh = [&] {
+                ClearMonitorEdge();
+                if (toggle) ConfigureWindow(SelectedMonitor());
+                else ConfigureRemoteTriggers(SelectedMonitor());
+                Render();
+                if (!mouseActive_) MouseLeave();
+                UpdateSettingsControls();
+            };
+            try {
+                if (toggle) SetTaskbarAutoHide(requested);
+                option = requested;
+                if (!ConfigureMonitorInput(followMouseMonitor_ || DockOnlyEdge())) {
+                    throw std::runtime_error("Could not update Dock mouse input");
                 }
+                refresh();
+                CommitPanelSettings();
+            } catch (...) {
+                option = previous;
+                if (toggle) {
+                    try { SetTaskbarAutoHide(previous); } catch (...) {}
+                }
+                ConfigureMonitorInput(followMouseMonitor_ || DockOnlyEdge());
+                refresh();
+                throw;
             }
         } else if (id == showSettingsCheck || id == showDesktopCheck) {
             bool* value = id == showSettingsCheck ? &showSettings_ : &showDesktop_;
