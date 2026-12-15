@@ -27,7 +27,7 @@ Nuvio（原名 WinDock）是 Windows 上的轻量原生 Dock。它可以启动�
 - **打开设置**。右键点 Dock 空白处并选择「设置」，或单击 Nuvio 托盘图标。如果找不到托盘图标，可查看 Windows 任务栏的隐藏图标区。默认界面为英文，可在 **Settings → Appearance → Display language** 切换为中文。
 - **打开或切换应用**。单击图标打开应用或切换到已有窗口。应用有多个窗口时，从弹出的列表选择。按住 `Shift` 单击可请求启动新实例。
 - **固定和整理项目**。将应用、快捷方式、文件或文件夹拖入 Dock 固定。也可在 **设置 → 固定应用 → 添加应用…** 扫描开始菜单或自定义目录，按名称或路径筛选并双击固定。拖动固定图标可排序，拖离 Dock 或使用右键菜单可取消固定。取消固定后，仍在运行的应用会留在中间区域。
-- **调整外观和行为**。Dock 页可调整图标大小、自动隐藏和系统入口。外观页可设置底板材质、颜色、不透明度、边框、圆角和语言。行为页可设置开机自启动、启动显示器、触底跨屏、全屏避让和托盘图标。启用自动隐藏后，将鼠标移到底边可唤出 Dock。
+- **调整外观和行为**。Dock 页可调整图标大小、自动隐藏和系统入口。外观页可设置底板材质、颜色、不透明度、边框、圆角和语言。行为页可设置开机自启动、启动显示器、触底跨屏、全屏避让和托盘图标。启用自动隐藏后，将鼠标移到底边可唤出 Dock。Windows 底部任务栏也自动隐藏时，底边中央唤出 Dock，两侧唤出任务栏。沿底边移向两侧会立即收起 Dock，任务栏展开期间暂停 Dock 唤出，包括 Dock 快捷键。
 - **显示时间和唤出 Dock**。在 Dock 页开启时钟后，可选择左右位置和星期全称或简称。上行显示到秒，下行显示日期和星期。行为页可设置唤出快捷键，默认为 `Ctrl + Alt + D`。
 - **查看帮助和退出**。在 **设置 → 帮助与关于 → 操作帮助…** 查看软件内的中英文帮助。右键点 Dock 空白处或托盘图标，选择「退出 Nuvio」。
 
@@ -115,6 +115,8 @@ Nuvio 使用 C++20 和 Win32。Direct2D 绘制 Dock 与设置界面，DirectWrit
 先关闭 Nuvio，在独占桌面会话中运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-ui.ps1 -Preset release`。它会串行运行设置、边框、托盘、固定项、双屏、快捷搜索以及顶部状态栏外观和托盘联动用例。`-Preset debug` 可验证 Debug，`-Suite` 可指定用例。快捷搜索测试会根据 Everything 的连接状态验证在线查询或离线提示。已启动包含 `WinDock Search Fixture` 文件和 `README.md` 的隔离 Everything 索引时，可用 `-Suite quick-search -IndexedFixture` 验证应用和文件混合搜索。报告目录保留各套结果、日志和独立配置，不修改用户的设置、固定项或搜索缓存。
 
 运行 `powershell -STA -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-quick-search.ps1 -ClipboardOnly` 验证独立快捷键和 SVG 入口。在专用测试会话中加上 `-ClipboardFixture`，可验证后台捕获、图片回填和右键操作。使用 `-ClipboardFixture` 会覆盖系统剪贴板。
+
+运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-ui.ps1 -Suite taskbar-autohide` 验证 Dock 与 Windows 底部自动隐藏任务栏的中央和两侧触发、全屏恢复、Win 键退让、设置切换及双屏往返。脚本还会模拟 `TaskbarCreated` 通知，测试结束时恢复系统任务栏设置、鼠标位置和前台窗口。
 
 `out\build\release\dock_quick_search_tests.exe` 使用 500 条日志（450 条多行 Unicode 文本、50 张 PNG），自动验收日志加载、打开面板到绘制首屏、关键词与日期和类型组合筛选，单项限时 1 秒。面板测试在隔离的 Windows 窗口站中运行。
 
