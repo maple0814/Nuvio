@@ -25,7 +25,7 @@ constexpr UINT_PTR installedAppScanTimer = 3;
 constexpr UINT_PTR installedAppSearchTimer = 4;
 constexpr UINT listIconReadyMessage = WM_APP + 43;
 enum ControlId {
-    tabDock = 200, tabAppearance, tabBackground, tabLanguage, tabAbout, tabBehavior, tabPinned, tabQuickSearch, tabClipboard,
+    tabDock = 200, tabAppearance, tabBackground, tabLanguage, tabAbout, tabBehavior, tabPinned, tabQuickSearch, tabClipboard, tabTasks,
     sizeTrack = 210, opacityTrack, radiusTrack, autoHideCheck, colorCombo, languageEnglish, languageChinese,
     customColorButton = 219,
     sizeLabel = 220, opacityLabel, radiusLabel, colorLabel = 224, languageLabel,
@@ -63,16 +63,17 @@ enum ControlId {
     retentionDaysLabel = 411, retentionDays, retentionSizeLabel, retentionSize,
     clipboardPositionLabel, clipboardPosition, clipboardPositionHint,
     taskbarEdgeLabel, taskbarSplit, taskbarDockOnly,
+    taskEnable, taskHotkeyLabel, taskHotkeyValue, taskChange, taskDoubleTap, taskTry, taskHint, taskStatus,
     statusTrayIconFirst = 1000
 };
 // Keep existing page/control IDs stable. Page 2 contains the top status bar.
 // Pinned apps and Dock system items are secondary pages opened from Dock.
-constexpr int navigationOrder[]{0, 7, 8, 1, 2, 5, 4};
-constexpr int navigationRows[]{32, 78, 124, 208, 254, 338, 384};
+constexpr int navigationOrder[]{0, 7, 8, 9, 1, 2, 5, 4};
+constexpr int navigationRows[]{32, 76, 120, 164, 240, 284, 360, 404};
 static_assert(std::size(navigationOrder) == std::size(navigationRows));
 struct NavigationGroup { int firstRow; const wchar_t *english, *chinese; };
 constexpr NavigationGroup navigationGroups[]{
-    {0, L"Features", L"功能"}, {3, L"Interface", L"界面"}, {5, L"Other", L"其他"}
+    {0, L"Features", L"功能"}, {4, L"Interface", L"界面"}, {6, L"Other", L"其他"}
 };
 struct SettingsBand { int top, bottom; };
 constexpr SettingsBand dockControls{32, 201}, dockShortcuts{236, 284}, dockFeatures{319, 432};
@@ -104,6 +105,7 @@ SectionLabels DetailSections(int page, Language language) {
     case 5: return {zh ? L"屏幕与全屏应用" : L"Displays and fullscreen apps", zh ? L"系统选项" : L"System options"};
     case 7: return {zh ? L"搜索来源" : L"Search sources", nullptr};
     case 8: return {zh ? L"启用与快捷键" : L"Activation and shortcut", nullptr};
+    case 9: return {zh ? L"启用与快捷键" : L"Activation and shortcut", zh ? L"进程与资源" : L"Processes and resources"};
     default: return {};
     }
 }
@@ -121,11 +123,11 @@ RECT SettingsBounds(const RECT& work, UINT dpi, const RECT* preferred = nullptr)
 
 bool SettingsCaptionItem(int id) {
     return id == IDCANCEL || id == pageTitle || id == resetButton || id == dockSystemBackButton ||
-        id == dockPinnedBackButton || id == addAppsButton || id == quickTry || id == clipboardTry;
+        id == dockPinnedBackButton || id == addAppsButton || id == quickTry || id == clipboardTry || id == taskTry;
 }
 
 bool SettingsPageItem(int id) {
-    return !SettingsCaptionItem(id) && id != settingsScrollBar && (id < tabDock || id > tabClipboard);
+    return !SettingsCaptionItem(id) && id != settingsScrollBar && (id < tabDock || id > tabTasks);
 }
 
 int SettingsPageFocus(int page) {
@@ -145,6 +147,7 @@ int SettingsPageHeight(int page, std::size_t trayCount) {
     case 6: return appListBottom + 106;
     case 7: return searchSources.bottom + 32;
     case 8: return clipboardPositionBand.bottom + 32;
+    case 9: return 400;
     default: return settingsTheme::clientHeight;
     }
 }
@@ -211,6 +214,10 @@ void DrawNavigationSymbol(glass::Canvas& canvas, int page, float x, float y, D2D
     case 8:
         canvas.SvgIcon(IDR_ICON_SEARCH_CLIPBOARD, D2D1::Point2F(x, y), 18, color);
         break;
+    case 9:
+        rim(1, 1, 17, 17, 3);
+        line(4, 13, 4, 9); line(9, 13, 9, 5); line(14, 13, 14, 7);
+        break;
     }
 }
 
@@ -254,7 +261,7 @@ bool App::ApplyQuickSearch() {
     quickSearch_->SetLanguage(language_);
     quickSearch_->SetHorizontalLayout(searchHorizontal_);
     quickSearch_->SetPresentation(searchWidth_, searchTheme_);
-    if (quickSearchEnabled_ && dockHotkey_.Uses(searchShortcut_)) return false;
+    if (quickSearchEnabled_ && (dockHotkey_.Uses(searchShortcut_) || taskManagerHotkey_.Uses(searchShortcut_))) return false;
     return quickSearch_->Configure(quickSearchEnabled_, searchShortcut_,
         configPath_.parent_path() / L"quick-search-v2.cache", pins_, searchAppDirectory_);
 }
@@ -276,8 +283,10 @@ bool App::ApplyHotkey(HotkeyTarget target) {
     case HotkeyTarget::Search:
         return ApplyQuickSearch();
     case HotkeyTarget::Clipboard:
-        if (clipboardEnabled_ && dockHotkey_.Uses(clipboardShortcut_)) return false;
+        if (clipboardEnabled_ && (dockHotkey_.Uses(clipboardShortcut_) || taskManagerHotkey_.Uses(clipboardShortcut_))) return false;
         return quickSearch_ && quickSearch_->ConfigureClipboardHotkey(clipboardShortcut_);
+    case HotkeyTarget::Tasks:
+        return taskManagerHotkey_.Configure(window_, taskManagerEnabled_, taskManagerShortcut_);
     case HotkeyTarget::None:
         return false;
     }
@@ -289,6 +298,7 @@ Hotkey& App::Shortcut(HotkeyTarget target) {
     case HotkeyTarget::Dock: return dockShortcut_;
     case HotkeyTarget::Search: return searchShortcut_;
     case HotkeyTarget::Clipboard: return clipboardShortcut_;
+    case HotkeyTarget::Tasks: return taskManagerShortcut_;
     case HotkeyTarget::None: break;
     }
     throw std::logic_error("No shortcut selected");
@@ -316,6 +326,10 @@ void App::UpdateShortcutSettings() {
         break;
     case 7: update(HotkeyTarget::Search, quickHotkeyLabel, quickHotkeyValue, quickChange, quickDoubleTap); break;
     case 8: update(HotkeyTarget::Clipboard, clipboardHotkeyLabel, clipboardHotkeyValue, clipboardChange, clipboardDoubleTap); break;
+    case 9:
+        update(HotkeyTarget::Tasks, taskHotkeyLabel, taskHotkeyValue, taskChange, taskDoubleTap);
+        SetWindowTextW(Control(settingsWindow_, taskStatus), taskManagerEnabled_ && !taskManagerHotkey_.Registered() ? labels.shortcutUnavailable : L"");
+        break;
     }
 }
 
@@ -377,7 +391,7 @@ void App::UpdateQuickSearchSettings() {
 
 void App::FinishHotkeyRecording(const wchar_t* feedback) {
     recordingHotkey_ = HotkeyTarget::None;
-    if (settingsPage_ == 5) UpdateShortcutSettings();
+    if (settingsPage_ == 5 || settingsPage_ == 9) UpdateShortcutSettings();
     else UpdateQuickSearchSettings();
     if (feedback && settingsWindow_) SetWindowTextW(Control(settingsWindow_, feedbackText), feedback);
 }
@@ -385,7 +399,8 @@ void App::FinishHotkeyRecording(const wchar_t* feedback) {
 bool App::CaptureHotkey(const MSG& message) {
     const auto target = recordingHotkey_;
     if (target == HotkeyTarget::None) return false;
-    const int change = target == HotkeyTarget::Dock ? dockWakeHotkeyChange : target == HotkeyTarget::Search ? quickChange : clipboardChange;
+    const int change = target == HotkeyTarget::Dock ? dockWakeHotkeyChange : target == HotkeyTarget::Search ? quickChange :
+        target == HotkeyTarget::Tasks ? taskChange : clipboardChange;
     if (!settingsWindow_ || GetFocus() != Control(settingsWindow_, change)) {
         FinishHotkeyRecording(L""); return false;
     }
@@ -408,7 +423,7 @@ bool App::CaptureHotkey(const MSG& message) {
     const auto& texts = SearchTexts(language_);
     auto& saved = Shortcut(target);
     const Hotkey replacement{modifiers, key, saved.doubleTap};
-    for (auto other : {HotkeyTarget::Dock, HotkeyTarget::Search, HotkeyTarget::Clipboard}) {
+    for (auto other : {HotkeyTarget::Dock, HotkeyTarget::Search, HotkeyTarget::Clipboard, HotkeyTarget::Tasks}) {
         if (other != target && Shortcut(other).SameKeys(replacement)) {
             FinishHotkeyRecording(texts.conflict); return true;
         }
@@ -860,6 +875,14 @@ void App::CreateSettingsPageControls(HWND window) {
         UpdateQuickSearchSettings();
         break;
     }
+    case 9:
+        create(L"BUTTON", L"", WS_TABSTOP | BS_AUTOCHECKBOX, taskEnable);
+        for (int id : {taskHotkeyLabel, taskHotkeyValue, taskHint, taskStatus}) create(L"STATIC", L"", SS_LEFT, id);
+        create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, taskChange);
+        create(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, taskTry);
+        create(L"BUTTON", L"", WS_TABSTOP | BS_AUTOCHECKBOX, taskDoubleTap);
+        UpdateSettingsLanguage();
+        break;
     default:
         throw std::runtime_error("Unknown settings page");
     }
@@ -1097,6 +1120,16 @@ void App::LayoutSettings(HWND window, int previousScroll) {
         place(dockWakeStatus, pageLeft + 156, behaviorShortcut.top - 26, pageWidth - 156, 22);
         shortcutRow(dockWakeHotkeyLabel, dockWakeHotkeyValue, dockWakeHotkeyChange, behaviorShortcut.top + 4);
         switchRow(dockWakeDoubleTap, behaviorShortcut.top + 42);
+        break;
+    case 9:
+        headerButton(taskTry, 170);
+        heading(firstSectionLabel, clipboardShortcut);
+        switchRow(taskEnable, 36);
+        shortcutRow(taskHotkeyLabel, taskHotkeyValue, taskChange, 78);
+        switchRow(taskDoubleTap, 120);
+        heading(secondSectionLabel, clipboardStorage);
+        place(taskHint, contentLeft, 212, contentWidth, 120);
+        place(taskStatus, contentLeft, 336, contentWidth, 36);
         break;
     case 6: {
         headerButton(addAppsButton, 132);
@@ -1421,6 +1454,10 @@ void App::PaintSettingsBackground(glass::Canvas& canvas, HWND window, const Rect
         drawGroup(clipboardStorage, {45, 90, 135});
         drawGroup(clipboardPositionBand);
         break;
+    case 9:
+        drawGroup(clipboardShortcut, {42, 84});
+        drawGroup({198, 382});
+        break;
     }
     if (!clip || clip->top < caption) {
         // Cover rows scrolled behind the fixed, draggable caption.
@@ -1455,7 +1492,7 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
         id == showSettingsCheck || id == showDesktopCheck || id == showDockClockCheck || id == showStatusBarCheck || id == fullscreenCheck ||
         id == showStatusBarApplicationCheck || id == showStatusBarWindowTitleCheck ||
         id == showTrayIconCheck || id == showStatusBarIconCheck || id == statusTrayCheck || id == launchAtStartupCheck || id == followMouseMonitorCheck || id == quickEnable || id == clipboardEnable ||
-        id == dockWakeDoubleTap || id == quickDoubleTap || id == clipboardDoubleTap || IsStatusTrayRow(id);
+        id == dockWakeDoubleTap || id == quickDoubleTap || id == clipboardDoubleTap || id == taskEnable || id == taskDoubleTap || IsStatusTrayRow(id);
     const bool checked = toggle && SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
     RECT channel{}, thumb{};
     if (slider) {
@@ -1502,9 +1539,9 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
     if (_wcsicmp(className, L"STATIC") == 0) {
         const bool muted = id == scanSource || id == hideTaskbarHint || id == feedbackText || id == followMouseMonitorHint ||
             id == pinnedHint || id == quickStatus || id == quickLayoutHint || id == quickFileHint ||
-            id == clipboardSettingsHint || id == clipboardPositionHint || id == clipboardStatus || id == dockWakeStatus || id == statusTrayHint || id == statusTrayEmpty;
+            id == clipboardSettingsHint || id == clipboardPositionHint || id == clipboardStatus || id == dockWakeStatus || id == taskHint || id == taskStatus || id == statusTrayHint || id == statusTrayEmpty;
         const bool value = id == sizeValue || id == opacityValue || id == borderOpacityValue || id == radiusValue || id == quickWidthValue || id == statusOpacityValue;
-        const bool shortcut = id == quickHotkeyValue || id == clipboardHotkeyValue || id == dockWakeHotkeyValue;
+        const bool shortcut = id == quickHotkeyValue || id == clipboardHotkeyValue || id == dockWakeHotkeyValue || id == taskHotkeyValue;
         const bool section = id == systemItemsLabel || id == clipboardDirectoryLabel || id == clipboardPositionLabel || id == firstSectionLabel ||
             id == secondSectionLabel || id == dockClockSectionLabel || id == dockWakeSectionLabel || id == statusTraySection;
         if (id == aboutText) {
@@ -1534,7 +1571,7 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
                 muted ? glass::Font::Detail : glass::Font::Body,
             id == quickStatus || id == dockWakeStatus ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING,
             id == followMouseMonitorHint || id == feedbackText || id == quickFileHint || id == updateStatusText ||
-                id == clipboardSettingsHint || id == clipboardStatus || id == statusTrayHint || id == statusTrayEmpty);
+                id == clipboardSettingsHint || id == clipboardStatus || id == taskHint || id == taskStatus || id == statusTrayHint || id == statusTrayEmpty);
         return;
     }
     if (slider) {
@@ -1601,7 +1638,7 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
         canvas.Line(width - 18, height * 0.5f + 2, width - 14, height * 0.5f - 2, text, 1.5f);
         return;
     }
-    const bool tab = id >= tabDock && id <= tabClipboard;
+    const bool tab = id >= tabDock && id <= tabTasks;
     const bool language = id == languageEnglish || id == languageChinese;
     const bool material = id >= materialSolid && id <= materialClear;
     const bool statusMaterial = id >= statusMaterialSolid && id <= statusMaterialClear;
@@ -1620,7 +1657,7 @@ void App::PaintSettingsControl(HWND window, const glass::ControlPaint& item) {
         ((id == languageEnglish && language_ == Language::English) || (id == languageChinese && language_ == Language::Chinese)));
     const bool segmented = language || material || statusMaterial || searchTheme || taskbarEdge ||
         clockPlacement || clockWeekday || id == quickVertical || id == quickHorizontal;
-    const bool primary = !disabled && (id == addAppsButton || id == pinInstalledApp || id == quickTry || id == clipboardTry);
+    const bool primary = !disabled && (id == addAppsButton || id == pinInstalledApp || id == quickTry || id == clipboardTry || id == taskTry);
     constexpr float radius = 7;
     if (tab) {
         const bool active = selected || pressed;
@@ -2162,6 +2199,7 @@ void App::PaintPinnedRow(HWND window, const DRAWITEMSTRUCT& item) {
 }
 
 void App::UpdateSettingsLanguage() {
+    if (taskManager_) taskManager_->SetLanguage(language_);
     if (!settingsWindow_) return;
     if (quickSearch_) quickSearch_->SetLanguage(language_);
     UpdateQuickSearchSettings();
@@ -2171,6 +2209,14 @@ void App::UpdateSettingsLanguage() {
         if (const HWND control = Control(settingsWindow_, id)) SetWindowTextW(control, text);
     };
     set(IDCANCEL, language_ == Language::Chinese ? L"关闭设置" : L"Close settings");
+    set(taskEnable, language_ == Language::Chinese ? L"启用任务管理器快捷键" : L"Enable Task Manager shortcut");
+    set(taskTry, language_ == Language::Chinese ? L"打开任务管理器" : L"Open Task Manager");
+    set(taskHint, language_ == Language::Chinese ? L"搜索进程、PID、路径或窗口标题，点击列标题按资源占用排序。支持切换窗口、定位文件和结束进程。关闭或最小化窗口后暂停采样。" :
+        L"Search by process, PID, path or window title. Sort by resource usage, switch windows, locate files and end processes. Sampling pauses when closed or minimized.");
+    if (settingsPage_ == 9) {
+        SendMessageW(Control(settingsWindow_, taskEnable), BM_SETCHECK, taskManagerEnabled_ ? BST_CHECKED : BST_UNCHECKED, 0);
+        UpdateShortcutSettings();
+    }
     const auto sections = DetailSections(settingsPage_, language_);
     if (sections.first) set(firstSectionLabel, sections.first);
     if (sections.second) set(secondSectionLabel, sections.second);
@@ -2569,24 +2615,27 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             UpdateQuickSearchSettings();
             return 0;
         }
-        if (notification == BN_CLICKED && (id == dockWakeHotkeyChange || id == quickChange || id == clipboardChange)) {
-            recordingHotkey_ = id == dockWakeHotkeyChange ? HotkeyTarget::Dock : id == quickChange ? HotkeyTarget::Search : HotkeyTarget::Clipboard;
+        if (notification == BN_CLICKED && (id == dockWakeHotkeyChange || id == quickChange || id == clipboardChange || id == taskChange)) {
+            recordingHotkey_ = id == dockWakeHotkeyChange ? HotkeyTarget::Dock : id == quickChange ? HotkeyTarget::Search :
+                id == taskChange ? HotkeyTarget::Tasks : HotkeyTarget::Clipboard;
             dockHotkey_.ClearPress();
+            taskManagerHotkey_.ClearPress();
             if (quickSearch_) quickSearch_->ClearHotkeyPresses();
             SetFocus(Control(window, id));
             SetWindowTextW(Control(window, feedbackText), L"");
             UpdateShortcutSettings();
             return 0;
         }
-        if (notification == BN_CLICKED && (id == dockWakeDoubleTap || id == quickDoubleTap || id == clipboardDoubleTap)) {
-            const auto target = id == dockWakeDoubleTap ? HotkeyTarget::Dock : id == quickDoubleTap ? HotkeyTarget::Search : HotkeyTarget::Clipboard;
+        if (notification == BN_CLICKED && (id == dockWakeDoubleTap || id == quickDoubleTap || id == clipboardDoubleTap || id == taskDoubleTap)) {
+            const auto target = id == dockWakeDoubleTap ? HotkeyTarget::Dock : id == quickDoubleTap ? HotkeyTarget::Search :
+                id == taskDoubleTap ? HotkeyTarget::Tasks : HotkeyTarget::Clipboard;
             auto& shortcut = Shortcut(target);
             const bool previous = shortcut.doubleTap;
             shortcut.doubleTap = SendMessageW(Control(window, id), BM_GETCHECK, 0, 0) == BST_CHECKED;
             try { CommitPanelSettings(); }
             catch (...) { shortcut.doubleTap = previous; UpdateShortcutSettings(); throw; }
             ApplyHotkey(target);
-            if (settingsPage_ == 5) UpdateShortcutSettings();
+            if (settingsPage_ == 5 || settingsPage_ == 9) UpdateShortcutSettings();
             else UpdateQuickSearchSettings();
             return 0;
         }
@@ -2595,6 +2644,26 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             SetWindowTextW(Control(window, quickStatus), SearchTexts(language_).loading); return 0;
         }
         if (id == quickTry) { if (quickSearch_) quickSearch_->Toggle(); return 0; }
+        if (id == taskTry) { OpenTaskManager(); return 0; }
+        if (id == taskEnable) {
+            const bool previous = taskManagerEnabled_;
+            taskManagerEnabled_ = SendMessageW(Control(window, id), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (!ApplyHotkey(HotkeyTarget::Tasks)) {
+                taskManagerEnabled_ = previous;
+                SendMessageW(Control(window, id), BM_SETCHECK, previous ? BST_CHECKED : BST_UNCHECKED, 0);
+                SetWindowTextW(Control(window, feedbackText), SearchTexts(language_).conflict);
+                return 0;
+            }
+            try { CommitPanelSettings(); }
+            catch (...) {
+                taskManagerEnabled_ = previous;
+                ApplyHotkey(HotkeyTarget::Tasks);
+                SendMessageW(Control(window, id), BM_SETCHECK, previous ? BST_CHECKED : BST_UNCHECKED, 0);
+                throw;
+            }
+            UpdateShortcutSettings();
+            return 0;
+        }
         if (id == quickDownloadEverything && notification == BN_CLICKED) {
             if (reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", everythingDownloads, nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
                 const auto detail = std::wstring(Texts(language_).cannotOpen) + L"\r\n" + everythingDownloads;
@@ -2814,7 +2883,7 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             RefreshApplications();
             if (showDockClock_) Render();
             CommitPanelSettings();
-        } else if (id >= tabDock && id <= tabClipboard &&
+        } else if (id >= tabDock && id <= tabTasks &&
             std::find(std::begin(navigationOrder), std::end(navigationOrder), id - tabDock) != std::end(navigationOrder)) {
             if (settingsPage_ == id - tabDock) return 0;
             SwitchSettingsPage(id - tabDock);

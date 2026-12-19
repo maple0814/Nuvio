@@ -32,13 +32,13 @@ configure_file(src/version.h.in generated/version.h @ONLY)
 
 add_library(dock_model STATIC src/dock_model.cpp)
 target_include_directories(dock_model PUBLIC src)
-add_library(dock_applications STATIC src/applications.cpp src/installed_apps.cpp src/profile_store.cpp src/quick_search_model.cpp src/app_catalog.cpp src/everything_provider.cpp)
+add_library(dock_applications STATIC src/applications.cpp src/installed_apps.cpp src/profile_store.cpp src/quick_search_model.cpp src/app_catalog.cpp src/everything_provider.cpp src/process_monitor.cpp)
 target_include_directories(dock_applications PUBLIC src)
 target_compile_definitions(dock_applications PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(dock_applications PUBLIC user32 ole32 shell32 advapi32 dwmapi propsys)
+target_link_libraries(dock_applications PUBLIC user32 ole32 shell32 advapi32 dwmapi propsys psapi)
 
 add_executable(Nuvio WIN32
-    src/main.cpp src/interaction.cpp src/app.cpp src/settings.cpp src/system_tray.cpp src/quick_search.cpp src/clipboard_history.cpp src/clipboard_image.cpp src/glass_ui.cpp src/renderer.cpp src/diagnostics.cpp src/updates.cpp
+    src/main.cpp src/interaction.cpp src/app.cpp src/settings.cpp src/task_manager.cpp src/system_tray.cpp src/quick_search.cpp src/clipboard_history.cpp src/clipboard_image.cpp src/glass_ui.cpp src/renderer.cpp src/diagnostics.cpp src/updates.cpp
     src/resources.rc)
 target_include_directories(Nuvio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(WINDOCK_HAS_UPDATER)
@@ -91,6 +91,10 @@ if(BUILD_TESTING)
     target_link_libraries(dock_application_tests PRIVATE dock_applications)
     add_test(NAME dock_applications COMMAND dock_application_tests)
     set_tests_properties(dock_applications PROPERTIES TIMEOUT 30)
+    add_executable(dock_process_monitor_tests tests/process_monitor_tests.cpp)
+    target_link_libraries(dock_process_monitor_tests PRIVATE dock_applications)
+    add_test(NAME dock_process_monitor COMMAND dock_process_monitor_tests)
+    set_tests_properties(dock_process_monitor PROPERTIES TIMEOUT 30)
     add_executable(dock_quick_search_tests tests/quick_search_tests.cpp src/quick_search.cpp src/clipboard_history.cpp
         src/clipboard_image.cpp src/glass_ui.cpp src/renderer.cpp src/resources.rc)
     target_include_directories(dock_quick_search_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -101,7 +105,7 @@ if(BUILD_TESTING)
     set_tests_properties(dock_quick_search dock_clipboard_storage PROPERTIES TIMEOUT 30)
 endif()
 
-foreach(target dock_model dock_applications Nuvio dock_model_tests dock_application_tests dock_quick_search_tests)
+foreach(target dock_model dock_applications Nuvio dock_model_tests dock_application_tests dock_quick_search_tests dock_process_monitor_tests)
     if(TARGET ${target})
         set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
         target_compile_definitions(${target} PRIVATE WINVER=0x0A00 _WIN32_WINNT=0x0A00 NTDDI_VERSION=NTDDI_WIN10_VB)

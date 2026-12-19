@@ -9,6 +9,7 @@
 #include "quick_search.hpp"
 #include "updates.hpp"
 #include "system_tray.hpp"
+#include "task_manager.hpp"
 
 #include <array>
 #include <atomic>
@@ -62,7 +63,7 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
-    enum class HotkeyTarget { None, Dock, Search, Clipboard };
+    enum class HotkeyTarget { None, Dock, Search, Clipboard, Tasks };
     struct StatusBar {
         App* app = nullptr;
         HMONITOR monitor = nullptr;
@@ -123,6 +124,7 @@ private:
     void MouseLeave();
     void ContextMenu(POINT point, bool fromTray = false);
     void OpenSettings(int targetPage = -1);
+    void OpenTaskManager();
     void SwitchSettingsPage(int page);
     void CreateSettingsControls(HWND window);
     void CreateSettingsPageControls(HWND window);
@@ -208,6 +210,10 @@ private:
     HWND window_ = nullptr;
     HWND settingsWindow_ = nullptr;
     std::unique_ptr<QuickSearch> quickSearch_;
+    std::unique_ptr<TaskManager> taskManager_;
+    bool taskManagerEnabled_ = true;
+    Hotkey taskManagerShortcut_{MOD_CONTROL | MOD_ALT, 'T'};
+    GlobalHotkey taskManagerHotkey_{0x5750};
     std::shared_ptr<std::atomic<UpdateStatus>> updateStatus_;
     bool quickSearchEnabled_ = false, clipboardEnabled_ = false, searchHorizontal_ = false;
     HotkeyTarget recordingHotkey_ = HotkeyTarget::None;

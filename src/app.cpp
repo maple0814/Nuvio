@@ -364,6 +364,8 @@ App::App(Options options) : options_(std::move(options)) {}
 App::~App() {
     shuttingDown_ = true;
     dockHotkey_.Reset();
+    taskManagerHotkey_.Reset();
+    taskManager_.reset();
     quickSearch_.reset();
     installedAppScanThread_.request_stop();
     ConfigureMonitorInput(false);
@@ -440,6 +442,8 @@ void App::LoadSettings() {
     loadShortcut(searchShortcut_, L"SearchHotkeyModifiers", L"SearchHotkeyKey", L"SearchHotkeyDoubleTap");
     loadShortcut(clipboardShortcut_, L"ClipboardHotkeyModifiers", L"ClipboardHotkeyKey", L"ClipboardHotkeyDoubleTap");
     loadShortcut(dockShortcut_, L"DockHotkeyModifiers", L"DockHotkeyKey", L"DockHotkeyDoubleTap");
+    loadShortcut(taskManagerShortcut_, L"TaskManagerHotkeyModifiers", L"TaskManagerHotkeyKey", L"TaskManagerHotkeyDoubleTap");
+    taskManagerEnabled_ = GetPrivateProfileIntW(L"Dock", L"TaskManagerEnabled", 1, configPath_.c_str()) != 0;
     wchar_t searchDirectory[32768]{};
     GetPrivateProfileStringW(L"Dock", L"SearchAppDirectory", L"", searchDirectory, 32768, configPath_.c_str());
     searchAppDirectory_ = searchDirectory;
@@ -595,6 +599,10 @@ void App::SaveSettings() {
         {L"TaskbarDockOnly", taskbarDockOnly_ ? L"1" : L"0"},
         {L"ShowTrayIcon", showTrayIcon_ ? L"1" : L"0"},
         {L"QuickSearchEnabled", quickSearchEnabled_ ? L"1" : L"0"},
+        {L"TaskManagerEnabled", taskManagerEnabled_ ? L"1" : L"0"},
+        {L"TaskManagerHotkeyModifiers", std::to_wstring(taskManagerShortcut_.modifiers)},
+        {L"TaskManagerHotkeyKey", std::to_wstring(taskManagerShortcut_.key)},
+        {L"TaskManagerHotkeyDoubleTap", taskManagerShortcut_.doubleTap ? L"1" : L"0"},
         {L"SearchClipboardEnabled", clipboardEnabled_ ? L"1" : L"0"},
         {L"ClipboardPosition", std::to_wstring(static_cast<int>(clipboardPosition_))},
         {L"ClipboardHistoryDirectory", clipboardDirectory_.wstring()},
@@ -1314,6 +1322,7 @@ int App::Run(HINSTANCE instance) {
         ApplyQuickSearch();
         ApplyClipboard();
         ApplyHotkey(HotkeyTarget::Dock);
+        ApplyHotkey(HotkeyTarget::Tasks);
     }
     taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
     shellTaskbar_ = FindWindowW(L"Shell_TrayWnd", nullptr);
@@ -1366,6 +1375,7 @@ int App::Run(HINSTANCE instance) {
                 break;
             }
             if (CaptureHotkey(message)) continue;
+            if (taskManager_ && taskManager_->PreTranslate(message)) continue;
             if (quickSearch_ && quickSearch_->PreTranslate(message)) continue;
             if (settingsWindow_ && IsWindow(settingsWindow_) &&
                 (message.hwnd == settingsWindow_ || IsChild(settingsWindow_, message.hwnd)) &&
@@ -1996,6 +2006,19 @@ void App::AddPinnedItems() {
     OpenSettings(6);
 }
 
+void App::OpenTaskManager() {
+    if (options_.smokeTest) return;
+    try {
+        if (!taskManager_) taskManager_ = std::make_unique<TaskManager>(language_);
+        taskManager_->SetLanguage(language_);
+        taskManager_->Show();
+    } catch (const std::exception&) {
+        taskManager_.reset();
+        MessageBoxW(window_, language_ == Language::Chinese ? L"无法打开任务管理器，请重试。" : L"Could not open Task Manager. Please try again.",
+            L"Nuvio", MB_OK | MB_ICONWARNING);
+    }
+}
+
 void App::ContextMenu(POINT point, bool fromTray) {
     if (options_.smokeTest || menuOpen_) return;
     RefreshApplications();
@@ -2028,11 +2051,19 @@ void App::ContextMenu(POINT point, bool fromTray) {
         menu.push_back({1, strings.menuAutoHide, Symbol::AutoHide, false, autoHide_});
         menu.push_back({settingsMenuCommand, strings.menuSettings, Symbol::Settings});
         separator();
+        menu.push_back({16, language_ == Language::Chinese ? L"任务管理器" : L"Task Manager", Symbol::Open});
+        separator();
         menu.push_back({7, strings.menuQuit, Symbol::Quit, false, false, false, true});
     }
     menuOpen_ = true;
     KillTimer(window_, hideTimer);
     label_.reset();
+    if (!options_.profileDirectory.empty()) SetPropW(window_, L"WinDock.TestMenuOpen", reinterpret_cast<HANDLE>(1));
+    struct MenuGuard {
+        bool& open;
+        HWND owner;
+        ~MenuGuard() { open = false; RemovePropW(owner, L"WinDock.TestMenuOpen"); }
+    } guard{menuOpen_, window_};
     Render();
     SetForegroundWindow(window_);
     const UINT command = glass::TrackMenu(window_, point, std::move(menu),
@@ -2056,6 +2087,7 @@ void App::ContextMenu(POINT point, bool fromTray) {
         EnsureAnimation();
     }
     else if (command == settingsMenuCommand) OpenSettings();
+    else if (command == 16) OpenTaskManager();
     else if (command == 7) { menuOpen_ = false; SendMessageW(window_, WM_CLOSE, 0, 0); return; }
     else if (command == 8) AddPinnedItems();
     else if (command == endTaskMenuCommand && selected) RequestCloseAppWindows(*selected);
@@ -2362,6 +2394,10 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
             if (dockHotkey_.ShouldTrigger(static_cast<DWORD>(GetMessageTime()))) RevealDock();
             return 0;
         }
+        if (taskManagerHotkey_.Handles(wparam)) {
+            if (taskManagerHotkey_.ShouldTrigger(static_cast<DWORD>(GetMessageTime()))) OpenTaskManager();
+            return 0;
+        }
     }
     if (quickSearch_ && quickSearch_->HandleMessage(message, wparam)) {
         if (message == quickSearchCatalogMessage || message == clipboardLogMessage) UpdateQuickSearchSettings();
@@ -2658,6 +2694,8 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_DESTROY:
         shuttingDown_ = true;
+        taskManagerHotkey_.Reset();
+        taskManager_.reset();
         if (!options_.profileDirectory.empty()) {
             RemovePropW(window_, L"WinDock.TestRawMouseCount");
             RemovePropW(window_, L"WinDock.TestMenuCommand");

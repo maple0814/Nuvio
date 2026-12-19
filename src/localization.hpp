@@ -5,7 +5,7 @@ enum class Language : int { English = 0, Chinese = 1 };
 
 struct UiStrings {
     const wchar_t* settingsTitle;
-    const wchar_t* pageNames[9];
+    const wchar_t* pageNames[10];
     const wchar_t* sizeLabel;
     const wchar_t* opacityLabel;
     const wchar_t* radiusLabel;
@@ -141,7 +141,7 @@ struct UiStrings {
 inline const UiStrings& Texts(Language language) {
     static constexpr UiStrings english{
         L"Nuvio Settings",
-        {L"Dock", L"Appearance", L"Top status bar", L"Language", L"Help & about", L"Behavior", L"Pinned apps", L"Quick Search", L"Clipboard"},
+        {L"Dock", L"Appearance", L"Top status bar", L"Language", L"Help & about", L"Behavior", L"Pinned apps", L"Quick Search", L"Clipboard", L"Task Manager"},
         L"Icon size", L"Shelf opacity", L"Corner radius", L"Background color", L"Display language",
         L"Automatically hide Dock",
         L"Automatically hide Windows taskbar", L"Windows restores it when Nuvio closes.",
@@ -222,7 +222,7 @@ inline const UiStrings& Texts(Language language) {
     };
     static constexpr UiStrings chinese{
         L"Nuvio 设置",
-        {L"Dock", L"外观", L"顶部状态栏", L"语言", L"帮助与关于", L"行为", L"固定应用", L"快捷搜索", L"剪贴板"},
+        {L"Dock", L"外观", L"顶部状态栏", L"语言", L"帮助与关于", L"行为", L"固定应用", L"快捷搜索", L"剪贴板", L"任务管理器"},
         L"图标大小", L"底板不透明度", L"圆角半径", L"背景颜色", L"界面语言",
         L"自动隐藏 Dock",
         L"自动隐藏 Windows 任务栏", L"退出 Nuvio 后会恢复原来的任务栏状态。",
