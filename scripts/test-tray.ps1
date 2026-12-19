@@ -15,6 +15,7 @@ public static class TrayProbe {
     public static readonly Guid IconGuid = new Guid("E958F320-C465-49C1-8A2A-F2A285FBA7B8");
     public delegate bool Enumerator(IntPtr window, IntPtr extra);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X,Y; }
     [StructLayout(LayoutKind.Sequential)] public struct Identity { public uint Size; public IntPtr Window; public uint Id; public Guid Guid; }
     [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] public struct Notification {
         public uint Size; public IntPtr Window; public uint Id,Flags,Callback; public IntPtr Icon;
@@ -37,6 +38,8 @@ public static class TrayProbe {
         return control!=IntPtr.Zero ? control : NativeGetDlgItem(NativeGetDlgItem(window,367),id);
     }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr process,uint flags);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window,out Rect bounds);
@@ -100,19 +103,24 @@ function Set-Tray($panel,[bool]$enabled) {
     Assert ([TrayProbe]::GetPrivateProfileInt('Dock','ShowTrayIcon',-1,$config) -eq [int]$enabled) 'The tray preference was not saved.'
     Assert-Icon $enabled 'The real Shell tray state differs from the preference.'
 }
-function Sample-ToggleBatch($panel) {
-    foreach($iteration in 1..10) { Set-Tray $panel $false; Set-Tray $panel $true }
-    Assert ([TrayProbe]::IsWindowVisible($panel)) 'The same Settings window must stay open during the tray toggle samples.'
-    $steady=@(foreach($sample in 1..10) {
+function Measure-TrayResources {
+    $steady=@(foreach($sample in 1..20) {
         Start-Sleep -Milliseconds 50
         [pscustomobject]@{gdi=[TrayProbe]::GetGuiResources($process.Handle,0);user=[TrayProbe]::GetGuiResources($process.Handle,1)}
     })
     [pscustomobject]@{gdi=($steady.gdi | Measure-Object -Minimum).Minimum;user=($steady.user | Measure-Object -Minimum).Minimum;
         gdi_peak=($steady.gdi | Measure-Object -Maximum).Maximum;user_peak=($steady.user | Measure-Object -Maximum).Maximum}
 }
+function Sample-ToggleBatch($panel) {
+    foreach($iteration in 1..10) { Set-Tray $panel $false; Set-Tray $panel $true }
+    Assert ([TrayProbe]::IsWindowVisible($panel)) 'The same Settings window must stay open during the tray toggle samples.'
+    Measure-TrayResources
+}
 function Open-TrayMenu([string]$language='en') {
+    Wait-DockTestState { [TrayProbe]::GetProp($main,'WinDock.TestMenuOpen') -eq [IntPtr]::Zero } 'Previous Dock menu command did not finish.'
     Post $main 0x8006 1310740 (0x10000 -bor 0x7b)
     $popup=Find-Window '#32768'
+    Wait-DockTestState { (Send $popup 0x1e1) -ne [IntPtr]::Zero } 'Tray menu did not finish initializing.'
     $menu=Send $popup 0x1e1
     $labels=@()
     for($i=0;$i -lt [TrayProbe]::GetMenuItemCount($menu);$i++) {
@@ -122,9 +130,9 @@ function Open-TrayMenu([string]$language='en') {
     }
     $settingsLabel=if($language -eq 'en'){'Settings...'}else{'设置...'}
     $quitLabel=if($language -eq 'en'){'Quit Nuvio'}else{'退出 Nuvio'}
-    Assert ($labels -contains $settingsLabel -and $labels -contains $quitLabel) 'Tray menu is missing Settings or Quit.'
-    Assert ($labels.Count -eq 4) 'The tray menu should have four global actions.'
-    $expected=if($language -eq 'en'){@('Manage pinned apps...','Automatically hide Dock','Settings...','Quit Nuvio')}else{@('管理固定应用...','自动隐藏 Dock','设置...','退出 Nuvio')}
+    Assert ($labels -contains $settingsLabel -and $labels -contains $quitLabel) "Tray menu is missing Settings or Quit. Actual labels: $($labels -join '|')"
+    Assert ($labels.Count -eq 5) 'The tray menu should have five global actions.'
+    $expected=if($language -eq 'en'){@('Manage pinned apps...','Automatically hide Dock','Settings...','Task Manager','Quit Nuvio')}else{@('管理固定应用...','自动隐藏 Dock','设置...','任务管理器','退出 Nuvio')}
     Assert (($labels -join '|') -eq ($expected -join '|')) 'The tray menu does not match the consolidated Dock menu.'
     Assert ([TrayProbe]::GetProp($popup,'WinDock.GlassBackdrop') -eq [IntPtr]::Zero) 'The tray menu must be opaque for every Dock material.'
     $bounds=[TrayProbe+Rect]::new(); [void][TrayProbe]::GetWindowRect($popup,[ref]$bounds)
@@ -157,7 +165,8 @@ function Close-Menu($popup) {
     Post $popup 0x100 0x1b
     foreach($attempt in 1..20) {
         Start-Sleep -Milliseconds 50
-        if([TrayProbe]::Find($process.Id,'#32768') -eq [IntPtr]::Zero) { return }
+        if([TrayProbe]::Find($process.Id,'#32768') -eq [IntPtr]::Zero -and
+            [TrayProbe]::GetProp($main,'WinDock.TestMenuOpen') -eq [IntPtr]::Zero) { return }
     }
     throw 'Escape did not dismiss the tray menu.'
 }
@@ -165,7 +174,10 @@ $folder=New-DockTestProfile $exe $Report
 $profile=$folder; $config=Join-Path $folder 'prototype.ini'; $pins=Join-Path $folder 'pins.ini'
 if ([TrayProbe]::GetPrivateProfileInt('Dock','TaskbarOverride',0,$config)) { throw 'Recover the taskbar before testing.' }
 $checks=0; $process=$null; $main=[IntPtr]::Zero; $menuMemory=@()
+$originalCursor=[TrayProbe+Point]::new()
+[void][TrayProbe]::GetCursorPos([ref]$originalCursor)
 try {
+    [void][TrayProbe]::SetCursorPos(0,0)
     [void][IO.Directory]::CreateDirectory($folder)
     [IO.File]::WriteAllText($config,"[Dock]`r`nLanguage=0`r`nShowTrayIcon=0`r`nHideWindowsTaskbar=0`r`nAutoHide=0`r`n",[Text.Encoding]::Unicode)
     Start-Dock
@@ -180,6 +192,7 @@ try {
     Assert ($label.ToString() -eq '显示托盘图标') 'Chinese tray label is incorrect.'
     Click $panel 201; Click $panel 215
     Set-Tray $panel $true
+    [void](Sample-ToggleBatch $panel)
     $toggleSamples=@(foreach($batch in 1..3) { Sample-ToggleBatch $panel })
     Write-Host "Tray toggle resources: $($toggleSamples | ConvertTo-Json -Compress)"
     $gdi=$toggleSamples[0].gdi; $user=$toggleSamples[0].user
@@ -199,9 +212,12 @@ try {
     foreach($existing in @($false,$true)) {
         if($existing) { $panel=Open-Panel; Click $panel 201 }
         $popup=Open-TrayMenu
-        Post $popup 0x100 0x28; Start-Sleep -Milliseconds 80
-        Post $popup 0x100 0x0d; Start-Sleep -Milliseconds 150
+        $menu=Send $popup 0x1e1
+        Post $popup 0x100 0x28
+        Wait-DockTestState { ([TrayProbe]::GetMenuState($menu,0,0x400) -band 0x80) -ne 0 } 'Down did not select Manage pinned apps.'
+        Post $popup 0x100 0x0d
         $manager=Find-Window 'WinDock.Settings'
+        Wait-DockTestState { [TrayProbe]::IsWindowVisible([TrayProbe]::GetDlgItem($manager,270)) } 'Manage pinned apps did not finish opening Pinned apps.'
         Assert ([TrayProbe]::IsWindowVisible([TrayProbe]::GetDlgItem($manager,270))) 'Manage pinned apps did not navigate directly to Pinned apps.'
         Assert ([TrayProbe]::IsWindowVisible([TrayProbe]::GetDlgItem($manager,316))) 'The pin manager is missing Add apps.'
         if($existing) { Assert ($manager -eq $panel) 'Manage pinned apps created a duplicate Settings window.' }
@@ -224,7 +240,7 @@ try {
     $popup=Open-TrayMenu 'zh'
     Capture-Menu $popup 'tray-menu-zh'
     Post $popup 0x100 0x26; Start-Sleep -Milliseconds 100
-    Capture-Menu $popup 'tray-menu-zh-selected' 5 0x393939
+    Capture-Menu $popup 'tray-menu-zh-selected' 7 0x393939
     Close-Menu $popup
     $panel=Open-Panel; Click $panel 201; Click $panel 215; [void](Send $panel 0x10)
     foreach($mode in 0..2) {
@@ -232,10 +248,13 @@ try {
         $popup=Open-TrayMenu; Capture-Menu $popup "tray-menu-material-$mode"; Close-Menu $popup
     }
     Start-Sleep -Milliseconds 250
-    $menuGdi=[TrayProbe]::GetGuiResources($process.Handle,0); $menuUser=[TrayProbe]::GetGuiResources($process.Handle,1)
+    foreach($iteration in 1..10) { $popup=Open-TrayMenu; Close-Menu $popup }
+    $menuResources=Measure-TrayResources
+    $menuGdi=$menuResources.gdi; $menuUser=$menuResources.user
     foreach($iteration in 1..10) { $popup=Open-TrayMenu; Close-Menu $popup }
     Start-Sleep -Milliseconds 250
-    $menuGdiAfter=[TrayProbe]::GetGuiResources($process.Handle,0); $menuUserAfter=[TrayProbe]::GetGuiResources($process.Handle,1)
+    $menuResourcesAfter=Measure-TrayResources
+    $menuGdiAfter=$menuResourcesAfter.gdi; $menuUserAfter=$menuResourcesAfter.user
     Assert ($menuGdiAfter -le $menuGdi) "GDI resources grew across repeated menus: $menuGdi -> $menuGdiAfter."
     Assert ($menuUserAfter -le $menuUser) "USER resources grew across repeated menus: $menuUser -> $menuUserAfter."
     Assert ([TrayProbe]::Find($process.Id,'#32768') -eq [IntPtr]::Zero) 'Escape did not dismiss the tray menu.'
@@ -269,7 +288,7 @@ try {
     Assert-Icon $false 'Quitting from the tray menu left an icon behind.'
     Assert ([TrayProbe]::WritePrivateProfileString('Dock','ShowTrayIcon',$null,$config)) 'Could not prepare a missing tray preference.'
     Start-Dock; Assert-Icon $true 'A missing tray preference should default to enabled.'; Stop-Dock
-    foreach ($iteration in 1..3) {
+    foreach ($iteration in 1..10) {
         Start-Dock
         $panel=Open-Panel
         Click $panel 202
@@ -298,6 +317,7 @@ try {
     $result | ConvertTo-Json | Set-Content -LiteralPath $Report -Encoding utf8
     $result
 } finally {
+    [void][TrayProbe]::SetCursorPos($originalCursor.X,$originalCursor.Y)
     if($process -and !$process.HasExited) {
         $popup=[TrayProbe]::Find($process.Id,'#32768'); if($popup -ne [IntPtr]::Zero) { Post $popup 0x100 0x1b; Start-Sleep -Milliseconds 100 }
         Post $main 0x10

@@ -237,7 +237,7 @@ function Assert-PanelLayout($panel, [string]$stage) {
     $titlePoint = (([int](($title.Top + $title.Bottom) / 2)) -shl 16) -bor (($title.Left + 8) -band 0xffff)
     Assert ((Send $panel 0x84 0 $titlePoint).ToInt32() -eq 2) "$stage title is not draggable."
     $previousBottom = $title.Bottom
-    foreach ($id in @(200,207,208,201,202,205,204)) {
+    foreach ($id in @(200,207,208,209,201,202,205,204)) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
         Assert ($bounds.Right -lt $title.Left -and $bounds.Top -gt $previousBottom) "$stage navigation $id is not stacked in the left sidebar."
@@ -262,10 +262,10 @@ function Assert-PanelLayout($panel, [string]$stage) {
     foreach ($id in [WinDockSettingsProbe]::VisibleControls($panel)) {
         $bounds = [WinDockSettingsProbe+Rect]::new()
         [void][WinDockSettingsProbe]::GetWindowRect([WinDockSettingsProbe]::GetDlgItem($panel,$id), [ref]$bounds)
-        $toggles = @(213,245,248,250,265,280,300,330,353,371,381,383,384,386,387,398,403)
+        $toggles = @(213,245,248,250,265,280,300,330,353,371,381,383,384,386,387,398,403,421,425)
         $captions = @(200,201,202,204,205,206,207,208,215,216,219,234,241,242,246,252,253,254,255,256,257,258,271,272,273,310,311,312,314,316,318,332,333,334,336,337,338,339,343,344,345,346,349,350,351,352,354,355,356,357,365,372,373,374,375,376,377,378,379,380,382,385,389,390,391,394,411,413,415,418,419,420) + $toggles
         if ($id -in $captions) {
-            $inset = if ($id -ge 200 -and $id -le 208) { 46 } elseif ($id -in $toggles) { 53 } elseif ($id -in @(255,256)) { 92 } elseif ($id -in @(219,394)) { 32 } elseif ($id -in @(234,312)) { 0 } else { 2 }
+            $inset = if ($id -ge 200 -and $id -le 209) { 46 } elseif ($id -in $toggles) { 53 } elseif ($id -in @(255,256)) { 92 } elseif ($id -in @(219,394)) { 32 } elseif ($id -in @(234,312)) { 0 } else { 2 }
             $captionWidth = [WinDockSettingsProbe]::CaptionWidth([WinDockSettingsProbe]::GetDlgItem($panel,$id))
             Assert ($captionWidth -le $bounds.Right - $bounds.Left - $inset * $scale) "$stage caption $id is clipped in the compact layout."
         }
@@ -492,6 +492,11 @@ function Test-CustomDirectoryScan($panel, [string]$language) {
     try {
         $picker = Open-ScanDirectoryPicker $panel
         $label = [Text.StringBuilder]::new(256)
+        $expectedPickerTitle = if ($language -eq 'zh') { '选择要扫描的程序目录' } else { 'Choose an application folder to scan' }
+        Wait-DockTestState {
+            [void][WinDockSettingsProbe]::GetWindowText($picker,$label,$label.Capacity)
+            $label.ToString() -eq $expectedPickerTitle
+        } 'Directory picker did not finish applying its localized title.'
         [void][WinDockSettingsProbe]::GetWindowText($picker,$label,$label.Capacity)
         Assert ($label.ToString() -eq $(if ($language -eq 'zh') { '选择要扫描的程序目录' } else { 'Choose an application folder to scan' })) 'Directory picker title is not localized.'
         [void][WinDockSettingsProbe]::PostMessage($picker,0x0111,[IntPtr]::new(2),[IntPtr]::Zero)
@@ -713,7 +718,7 @@ function Read-DockMenu([switch]$ManagePins) {
         [void][WinDockSettingsProbe]::GetMenuString($menu, $index, $label, $label.Capacity, 0x0400)
         if ($label.Length -gt 0) { $labels.Add($label.ToString()) }
     }
-    Assert ($labels.Count -eq 4) 'The global Dock menu should contain exactly four actions.'
+    Assert ($labels.Count -eq 5) 'The global Dock menu should contain exactly five actions.'
     Move-MenuSelection $popup $menu 0x28 0
     Move-MenuSelection $popup $menu 0x28 2
     $menuLanguage = if ($labels -contains 'Settings...') { 'en' } else { 'zh' }
@@ -1009,7 +1014,7 @@ try {
     Test-HelpPage $panel 'zh'
     $panel = Test-InstalledAppScan $panel 'zh'
     $chineseMenu = Read-DockMenu
-    foreach ($label in @('管理固定应用...','自动隐藏 Dock','设置...','退出 Nuvio')) {
+    foreach ($label in @('管理固定应用...','自动隐藏 Dock','设置...','任务管理器','退出 Nuvio')) {
         Assert ($chineseMenu -contains $label) "Chinese Dock menu is missing '$label'."
     }
     Click $panel 201
@@ -1067,7 +1072,7 @@ try {
     [void][WinDockSettingsProbe]::GetWindowText([WinDockSettingsProbe]::GetDlgItem($panel,245), $taskbarLabel, $taskbarLabel.Capacity)
     Assert ($taskbarLabel.ToString() -eq 'Automatically hide Windows taskbar') 'Taskbar label did not switch to English.'
     $englishMenu = Read-DockMenu
-    foreach ($label in @('Manage pinned apps...','Automatically hide Dock','Settings...','Quit Nuvio')) {
+    foreach ($label in @('Manage pinned apps...','Automatically hide Dock','Settings...','Task Manager','Quit Nuvio')) {
         Assert ($englishMenu -contains $label) "English Dock menu is missing '$label'."
     }
     Click $panel 201

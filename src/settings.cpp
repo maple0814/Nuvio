@@ -1839,7 +1839,7 @@ void App::UpdateSettingsControls() {
         SendMessageW(control, BM_SETCHECK, showDockClock_ ? BST_CHECKED : BST_UNCHECKED, 0);
     }
     if (const HWND control = Control(settingsWindow_, showStatusBarCheck)) {
-        SendMessageW(control, BM_SETCHECK, showStatusBar_ ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(control, BM_SETCHECK, pendingStatusBar_.value_or(showStatusBar_) ? BST_CHECKED : BST_UNCHECKED, 0);
     }
     if (const HWND control = Control(settingsWindow_, statusTrayCheck)) {
         SendMessageW(control, BM_SETCHECK, showStatusBarTray_ ? BST_CHECKED : BST_UNCHECKED, 0);

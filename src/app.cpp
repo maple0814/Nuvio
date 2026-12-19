@@ -33,6 +33,7 @@ constexpr UINT_PTR dockClockTimer = 10;
 constexpr UINT_PTR statusBarTimer = 11;
 constexpr UINT_PTR attentionTimer = 12;
 constexpr UINT_PTR taskbarHideTimer = 13;
+constexpr UINT_PTR statusBarChangeTimer = 14;
 constexpr UINT updateIntervalMs = 24 * 60 * 60 * 1000;
 constexpr float dockClockWidth = 128.0f;
 constexpr UINT applicationChanged = WM_APP + 1;
@@ -1250,6 +1251,21 @@ void App::PaintStatusBar(StatusBar& bar, HDC dc, const RECT& client) {
 }
 
 void App::SetStatusBar(bool enabled) {
+    // Shell appbar calls pump messages. Defer switches while their state is in use.
+    if (initializing_ || configuring_ || configuringStatusBars_ || changingStatusBar_) {
+        pendingStatusBar_ = enabled;
+        if (!SetTimer(window_, statusBarChangeTimer, 50, nullptr)) throw std::runtime_error("Status bar change timer failed");
+        return;
+    }
+    pendingStatusBar_.reset();
+    struct Guard {
+        App& app;
+        ~Guard() {
+            app.changingStatusBar_ = false;
+            if (app.closeRequested_) PostMessageW(app.window_, WM_CLOSE, 0, 0);
+        }
+    } guard{*this};
+    changingStatusBar_ = true;
     const bool previous = showStatusBar_;
     if (enabled == previous) return;
     if (enabled && !EnsureTrayIcon()) throw std::runtime_error("Status bar icon could not be loaded");
@@ -2640,6 +2656,16 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
         else if (wparam == dockClockTimer) {
             if (showDockClock_ && !fullscreen_ && hidden_ < 0.999f) Render();
         }
+        else if (wparam == statusBarChangeTimer) {
+            if (!initializing_ && !configuring_ && !configuringStatusBars_ && !changingStatusBar_) {
+                KillTimer(window_, statusBarChangeTimer);
+                if (pendingStatusBar_ && !shuttingDown_) {
+                    const bool enabled = *pendingStatusBar_;
+                    SetStatusBar(enabled);
+                    UpdateSettingsControls();
+                }
+            }
+        }
         else if (wparam == statusBarTimer) {
             GetLocalTime(&statusBarTime_);
             InvalidateStatusBars();
@@ -2680,11 +2706,12 @@ LRESULT App::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
         SetTimer(window_, displayTimer, 100, nullptr);
         return 0;
     case WM_CLOSE:
-        if (initializing_ || configuring_ || configuringStatusBars_) {
+        if (initializing_ || configuring_ || configuringStatusBars_ || changingStatusBar_) {
             closeRequested_ = true;
             return 0;
         }
         closeRequested_ = false;
+        if (pendingStatusBar_) SetStatusBar(*pendingStatusBar_);
         if (settingsWindow_) {
             SendMessageW(settingsWindow_, WM_CLOSE, 0, 0);
             if (settingsWindow_) return 0;

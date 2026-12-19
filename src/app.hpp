@@ -279,6 +279,8 @@ private:
     bool trayIconAdded_ = false, trayIconVersion4_ = false;
     std::vector<std::unique_ptr<StatusBar>> statusBars_;
     bool configuringStatusBars_ = false;
+    bool changingStatusBar_ = false;
+    std::optional<bool> pendingStatusBar_;
     SYSTEMTIME statusBarTime_{};
     std::unique_ptr<SystemTray> systemTray_;
     std::vector<SystemTrayIcon> statusBarIcons_;
