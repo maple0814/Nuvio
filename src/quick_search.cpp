@@ -723,8 +723,9 @@ void QuickSearch::TogglePanel(bool clipboardOnly) {
             SetWindowPos(window_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
         }
         Layout(); UpdateResults();
-        ShowWindow(window_, SW_SHOW);
-        if (edgeWindow_) ShowWindow(edgeWindow_, SW_SHOWNOACTIVATE);
+        SetWindowPos(window_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        if (edgeWindow_) SetWindowPos(edgeWindow_, nullptr, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         SetForegroundWindow(window_);
         SetFocus(edit_);
         opening_ = false;
@@ -1300,7 +1301,8 @@ bool QuickSearch::PaintSmoothEdges(const RECT& client) {
         edgeWindow_ = nullptr;
         return false;
     }
-    if (IsWindowVisible(window_) && !IsWindowVisible(edgeWindow_)) ShowWindow(edgeWindow_, SW_SHOWNOACTIVATE);
+    if (IsWindowVisible(window_) && !IsWindowVisible(edgeWindow_)) SetWindowPos(edgeWindow_, nullptr, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     return true;
 }
 
@@ -2418,7 +2420,7 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
             GetClassNameW(next, className, 64);
             if (_wcsicmp(className, L"IME") != 0 && _wcsicmp(className, L"MSCTFIME UI") != 0 &&
                 _wcsicmp(className, L"ComboLBox") != 0 && _wcsicmp(className, MONTHCAL_CLASSW) != 0 &&
-                (!next || !IsChild(window, next))) PostMessageW(window, closeSearch, 0, 0);
+                (!next || !IsChild(window, next))) PostMessageW(window, closeSearch, 1, 0);
         }
         return 0;
     case WM_DPICHANGED: {
@@ -2450,6 +2452,9 @@ LRESULT QuickSearch::Message(HWND window, UINT message, WPARAM wparam, LPARAM lp
     case WM_DWMCOMPOSITIONCHANGED:
         RefreshColors(); return 0;
     case closeSearch:
+        // Activation can return before this queued dismissal is handled.
+        if (wparam && (opening_ || GetForegroundWindow() == window)) return 0;
+        Hide(); return 0;
     case WM_CLOSE: Hide(); return 0;
     case WM_NCDESTROY: {
         if (window_ != window) {

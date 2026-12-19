@@ -236,7 +236,11 @@ function Assert-SearchState([scriptblock]$Condition, [string]$Description) {
     Wait-DockTestState $Condition $Description
     $checks.Add($Description)
 }
-function Click($window, [int]$id) { [void](Send ([QuickSearchProbe]::GetDlgItem($window,$id)) 0xf5) }
+function Click($window, [int]$id) {
+    Wait-DockTestState { [QuickSearchProbe]::IsWindowVisible($window) -and
+        [QuickSearchProbe]::GetDlgItem($window,$id) -ne [IntPtr]::Zero } "Control $id did not become ready."
+    [void](Send ([QuickSearchProbe]::GetDlgItem($window,$id)) 0xf5)
+}
 function Invoke-ClipboardMenu($list, [int]$row, [int]$command, [int]$items = 5) {
     $point = [QuickSearchProbe]::ItemPoint($list,$row)
     [void][QuickSearchProbe]::PostMessage($list,0x0204,[IntPtr]2,$point)
@@ -867,6 +871,9 @@ try {
     Assert-FixtureLaunch 'Single-clicking a result launches the selected application'
 
     $search = Open-Search
+    [void][QuickSearchProbe]::PostMessage($search,0x0006,[IntPtr]::Zero,[IntPtr]::Zero)
+    Start-Sleep -Milliseconds 100
+    Assert ([QuickSearchProbe]::IsWindow($search) -and [QuickSearchProbe]::GetForegroundWindow() -eq $search) 'A queued deactivation does not close search after activation has returned'
     [QuickSearchProbe]::Keys(0x11,0x12,0x20); Wait-Closed $search
     $search = Open-Search
     [QuickSearchProbe]::Keys(27); Wait-Closed $search
@@ -957,9 +964,11 @@ try {
     $panel = Wait-Window 'WinDock.Settings'; Click $panel 207
     Click $panel 352
     Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchTheme',0,$config) -eq 2) 'Dark theme saves immediately'
+    [void][QuickSearchProbe]::SetForegroundWindow($panel)
+    Wait-DockTestState { [QuickSearchProbe]::GetForegroundWindow() -eq $panel } 'Settings did not gain focus before shortcut recording.'
     Click $panel 334
     [QuickSearchProbe]::Keys(0x73) # F4
-    Start-Sleep -Milliseconds 100
+    Wait-DockTestState { [QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchHotkeyKey',0,$config) -eq 0x73 } 'The recorded F4 shortcut was not saved.'
     Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchHotkeyKey',0,$config) -eq 0x73) 'Custom F4 shortcut is recorded and saved'
     Assert ([QuickSearchProbe]::GetPrivateProfileInt('Dock','SearchHotkeyModifiers',9,$config) -eq 0) 'Single function key is saved without modifiers'
     Assert ([QuickSearchProbe]::RegisterHotKey([IntPtr]::Zero,0x5740,0,0x74)) 'Conflict fixture reserves F5'
