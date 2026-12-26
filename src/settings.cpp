@@ -573,7 +573,8 @@ void App::OpenSettings(int targetPage) {
             throw std::runtime_error("Settings monitor unavailable");
         }
         const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-        const DWORD extended = WS_EX_TOOLWINDOW;
+        // Present the sidebar, viewport and page controls in the same buffered paint.
+        const DWORD extended = WS_EX_TOOLWINDOW | WS_EX_COMPOSITED;
         const auto bounds = SettingsBounds(monitor.rcWork, GetDpiForWindow(window_));
         settingsScroll_ = settingsWheel_ = 0;
         const HWND panel = CreateWindowExW(extended, settingsWindowClass, Texts(language_).settingsTitle, style,
@@ -593,14 +594,18 @@ void App::SwitchSettingsPage(int page) {
     if (!settingsWindow_ || !IsWindow(settingsWindow_) || settingsPage_ == page) return;
     if (settingsDirty_) CommitPanelSettings();
     const bool showFocus = !(SendMessageW(settingsWindow_, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
-    DestroySettingsPageControls();
-    settingsScroll_ = settingsWheel_ = 0;
-    settingsPage_ = page;
-    CreateSettingsPageControls(settingsWindow_);
-    LayoutSettings(settingsWindow_);
-    UpdateSettingsControls();
-    UpdateSettingsPage();
-    if (showFocus) SendMessageW(settingsWindow_, WM_CHANGEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS), 0);
+    {
+        // Keep the previous frame until all child windows have their final text and geometry.
+        glass::PageUpdate update(settingsWindow_);
+        DestroySettingsPageControls();
+        settingsScroll_ = settingsWheel_ = 0;
+        settingsPage_ = page;
+        CreateSettingsPageControls(settingsWindow_);
+        LayoutSettings(settingsWindow_);
+        UpdateSettingsControls();
+        UpdateSettingsPage();
+        if (showFocus) SendMessageW(settingsWindow_, WM_CHANGEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS), 0);
+    }
     SetFocus(Control(settingsWindow_, SettingsPageFocus(page)));
 }
 
@@ -672,7 +677,7 @@ void App::CreateSettingsPageControls(HWND window) {
         if (!result) throw std::runtime_error("Settings control creation failed");
         StyleSettingsControl(result, className, style);
         settingsPageControls_.push_back(result);
-        SendMessageW(result, WM_SETFONT, reinterpret_cast<WPARAM>(settingsFont_), TRUE);
+        SendMessageW(result, WM_SETFONT, reinterpret_cast<WPARAM>(settingsFont_), FALSE);
         return result;
     };
     const auto addTrackbar = [&](int id, const wchar_t* label, int minimum, int maximum, int step = 1) {
@@ -1766,7 +1771,7 @@ void App::UpdateTraySettings() {
             if (!control) throw std::runtime_error("Tray icon settings control creation failed");
             settingsPageControls_.push_back(control);
             StyleSettingsControl(control, L"BUTTON", BS_AUTOCHECKBOX);
-            SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(settingsFont_), TRUE);
+            SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(settingsFont_), FALSE);
         } else {
             const auto& previous = previousIcons[index];
             if (icon.name != previous.name) SetWindowTextW(control, icon.name.c_str());
@@ -1960,11 +1965,14 @@ void App::StartInstalledAppScan(const std::filesystem::path& directory) {
     installedAppScanFailed_ = false;
     installedAppScanCancelled_ = false;
     installedAppScanCancelRequested_ = false;
-    SetWindowTextW(Control(settingsWindow_, installedAppSearch), L"");
-    UpdateInstalledApplications();
-    LayoutSettings(settingsWindow_);
-    UpdateSettingsPage();
-    ScrollSettings(settingsWindow_, 0);
+    {
+        glass::PageUpdate update(settingsWindow_);
+        SetWindowTextW(Control(settingsWindow_, installedAppSearch), L"");
+        UpdateInstalledApplications();
+        LayoutSettings(settingsWindow_);
+        UpdateSettingsPage();
+        ScrollSettings(settingsWindow_, 0);
+    }
     SetFocus(Control(settingsWindow_, installedAppSearch));
 }
 
@@ -2471,9 +2479,11 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
         if (item) PaintSettingsControl(window, *item);
         return 0;
     }
+    case WM_CTLCOLORBTN:
+        // PaintSettingsControl draws the background as well as the label.
+        return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC:
-    case WM_CTLCOLORBTN:
     case WM_CTLCOLORLISTBOX: {
         const HDC dc = reinterpret_cast<HDC>(wparam);
         SetBkColor(dc, settingsTheme::panelCard);
@@ -2802,10 +2812,13 @@ LRESULT App::HandleSettingsMessage(HWND window, UINT message, WPARAM wparam, LPA
             if (installedAppScan_) CancelInstalledAppScan();
             else if (showingInstalledApps_) StartInstalledAppScan(installedAppScanDirectory_);
         } else if (id == backToPinnedApps) {
-            showingInstalledApps_ = false;
-            UpdatePinnedSettings(true);
-            LayoutSettings(window);
-            UpdateSettingsPage();
+            {
+                glass::PageUpdate update(window);
+                showingInstalledApps_ = false;
+                UpdatePinnedSettings(true);
+                LayoutSettings(window);
+                UpdateSettingsPage();
+            }
             SetFocus(Control(window, addAppsButton));
         } else if (id == pinInstalledApp) {
             PinInstalledApplication();

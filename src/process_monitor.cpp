@@ -116,6 +116,7 @@ ProcessSnapshot ProcessSampler::Sample(std::stop_token stop) {
         if (stop.stop_requested()) break;
         ProcessReading reading;
         reading.identity.pid = entry.th32ProcessID;
+        reading.parentPid = entry.th32ParentProcessID;
         reading.name = entry.szExeFile;
         reading.threads = entry.cntThreads;
         if (const auto window = windows.find(reading.identity.pid); window != windows.end()) {

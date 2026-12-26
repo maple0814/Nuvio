@@ -46,7 +46,7 @@ constexpr UINT testDockStateMessage = WM_APP + 49;
 constexpr UINT_PTR statusBarApplicationTool = 0x10000;
 constexpr UINT_PTR statusBarPowerTool = 0x10001, statusBarDesktopTool = 0x10002;
 constexpr int statusBarLeftMargin = 6, statusBarPowerWidth = 28, statusBarActionWidth = 32, statusBarActionGap = 4;
-constexpr int statusBarApplicationLabelInset = 32;
+constexpr int statusBarApplicationLabelInset = 8;
 constexpr UINT trayIconId = 1;
 constexpr GUID trayIconGuid{0xe958f320, 0xc465, 0x49c1, {0x8a, 0x2a, 0xf2, 0xa2, 0x85, 0xfb, 0xa7, 0xb8}};
 constexpr UINT settingsMenuCommand = 12;
@@ -911,11 +911,11 @@ void App::ApplyStatusBarAppearance() {
     settingsTheme::RefreshPalette();
     if (showStatusBarTray_ && !systemTray_) systemTray_ = std::make_unique<SystemTray>(window_);
     if (!showStatusBarTray_) systemTray_.reset();
-    if ((showStatusBarApplication_ || showStatusBarIcon_) && !statusBarApplicationIcons_) {
+    if (showStatusBarIcon_ && !statusBarApplicationIcons_) {
         statusBarApplicationIcons_ = std::make_unique<ListIconCache>(window_, statusBarApplicationIconReady);
     }
-    if (!showStatusBarApplication_ && !showStatusBarIcon_) statusBarApplicationIcons_.reset();
-    if (statusBarNuvioIcon_.path.empty()) {
+    if (!showStatusBarIcon_) statusBarApplicationIcons_.reset();
+    if (showStatusBarIcon_ && statusBarNuvioIcon_.path.empty()) {
         std::wstring path(32768, L'\0');
         const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
         if (length && length < path.size()) {
@@ -974,7 +974,8 @@ void App::LayoutStatusBars() {
         const LONG clockRight = std::max(0L, client.right - pixel(showStatusBarIcon_ ? 60 : 16));
         const LONG trayRight = std::max(0L, clockRight - pixel(86)) - pixel(12);
         const int actionsWidth = statusBarLeftMargin + statusBarPowerWidth + statusBarActionWidth + 2 * statusBarActionGap;
-        const LONG available = std::max(0L, trayRight - pixel(actionsWidth + (showStatusBarApplication_ ? 144 : 0)));
+        const int appWidth = showStatusBarApplication_ ? statusBarApplicationLabelInset + 112 : 0;
+        const LONG available = std::max(0L, trayRight - pixel(actionsWidth + appWidth));
         count = std::min(count, static_cast<std::size_t>(available / std::max(1, pixel(30))));
     }
     for (auto& bar : statusBars_) LayoutStatusBar(*bar, count);
@@ -1208,11 +1209,6 @@ void App::PaintStatusBar(StatusBar& bar, HDC dc, const RECT& client) {
         const LONG x = center - iconPixels / 2, y = (client.bottom - iconPixels) / 2;
         return D2D1::RectF(x / scale, y / scale, (x + iconPixels) / scale, (y + iconPixels) / scale);
     };
-    const auto paintAppIcon = [&](const IconSpec& spec, LONG center) {
-        if (!statusBarApplicationIcons_) return;
-        const auto image = statusBarApplicationIcons_->Get(spec, iconPixels);
-        if (image) canvas.Image(*image, iconRect(center));
-    };
     paintAction(bar.powerBounds, IDR_ICON_STATUS_POWER, bar.powerHovered);
     if (!IsRectEmpty(&bar.applicationBounds)) {
         const float left = bar.applicationBounds.left / scale, right = bar.applicationBounds.right / scale;
@@ -1222,8 +1218,6 @@ void App::PaintStatusBar(StatusBar& bar, HDC dc, const RECT& client) {
             canvas.Line(right - 15, middle - 1, right - 12, middle + 2, leftText);
             canvas.Line(right - 12, middle + 2, right - 9, middle - 1, leftText);
         }
-        const bool settingsActive = settingsWindow_ && statusBarActiveWindow_ == settingsWindow_;
-        paintAppIcon(settingsActive ? statusBarNuvioIcon_ : statusBarApplicationIcon_, bar.applicationBounds.left + MulDiv(17, dpi, 96));
         const float textRight = right - (hasMenu ? 24 : 8);
         const float titleLeft = bar.titleLeft / scale;
         canvas.Text(statusBarApplicationIcon_.label,
@@ -1235,9 +1229,10 @@ void App::PaintStatusBar(StatusBar& bar, HDC dc, const RECT& client) {
     }
     paintAction(bar.desktopBounds, IDR_ICON_STATUS_DESKTOP, bar.desktopHovered);
 
-    if (showStatusBarIcon_) {
+    if (showStatusBarIcon_ && statusBarApplicationIcons_) {
         paintButton(bar.trayBounds.left / scale, bar.trayBounds.right / scale, bar.trayHovered, rightText);
-        paintAppIcon(statusBarNuvioIcon_, (bar.trayBounds.left + bar.trayBounds.right) / 2);
+        const auto image = statusBarApplicationIcons_->Get(statusBarNuvioIcon_, iconPixels);
+        if (image) canvas.Image(*image, iconRect((bar.trayBounds.left + bar.trayBounds.right) / 2));
     }
     for (std::size_t index = 0; index < bar.iconBounds.size(); ++index) {
         const auto& rectangle = bar.iconBounds[index];

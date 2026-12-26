@@ -31,6 +31,7 @@ public class TaskManagerTestProbe {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window,out Rect rect);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window,int id);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window,uint message,IntPtr a,IntPtr b);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window,uint message,IntPtr a,IntPtr b);
@@ -88,6 +89,9 @@ public class TaskManagerTestProbe {
 $checks = 0
 function Assert-Tasks([bool]$condition,[string]$message) { $script:checks++; if (!$condition) { throw $message } }
 function Rows { [int][TaskManagerTestProbe]::SendMessage($script:list,0x1004,[IntPtr]::Zero,[IntPtr]::Zero) }
+function GridCount { [int][TaskManagerTestProbe]::SendMessage($script:grid,0x1004,[IntPtr]::Zero,[IntPtr]::Zero) }
+function GridCell([int]$column) { [TaskManagerTestProbe]::Cell($script:grid,$process.Id,0,$column) }
+function Invoke-TabCommand([int]$id) { [void][TaskManagerTestProbe]::SendMessage($manager,0x111,[IntPtr]$id,[IntPtr]::Zero) }
 function Set-ProcessFilter([string]$text) { [void][TaskManagerTestProbe]::SendMessage($script:search,0x0c,[IntPtr]::Zero,$text) }
 function Click([IntPtr]$owner,[int]$id) { [void][TaskManagerTestProbe]::PostMessage($owner,0x111,[IntPtr]$id,[IntPtr]::Zero) }
 function Capture([IntPtr]$window,[string]$name) {
@@ -132,6 +136,8 @@ try {
     Assert-Tasks ((Rows) -eq 0) 'Empty search should have no rows.'
     Capture $manager 'task-manager-empty-zh.png'
     Set-ProcessFilter ''
+    # Give the live graphs multiple real samples before freezing for sort assertions.
+    Start-Sleep -Seconds 8
     Click $manager 514
     Start-Sleep -Milliseconds 150
     Assert-Tasks ([TaskManagerTestProbe]::Caption([TaskManagerTestProbe]::GetDlgItem($manager,514)) -match '继续|Resume') 'Pause state did not update.'
@@ -142,6 +148,105 @@ try {
     $memoryValues = for ($row=0; $row -lt [Math]::Min(10,(Rows)); $row++) { [double][TaskManagerTestProbe]::Cell($list,$process.Id,$row,3) }
     Assert-Tasks (($memoryValues -join ',') -eq (($memoryValues | Sort-Object -Descending) -join ',')) 'Memory sort is incorrect.'
     Capture $manager 'task-manager-zh.png'
+    Click $manager 531
+    Start-Sleep -Milliseconds 100
+    Assert-Tasks ([TaskManagerTestProbe]::IsWindowVisible($list)) 'Process tree view did not keep the process list visible.'
+    Assert-Tasks ([TaskManagerTestProbe]::Caption([TaskManagerTestProbe]::GetDlgItem($manager,531)) -match '进程树|Tree') 'Process tree view control is missing.'
+    Capture $manager 'task-manager-tree-zh.png'
+    Click $manager 532
+    Start-Sleep -Milliseconds 100
+    Assert-Tasks (![TaskManagerTestProbe]::IsWindowVisible($list)) 'Resource distribution view did not hide the process list.'
+    Assert-Tasks ([TaskManagerTestProbe]::Caption([TaskManagerTestProbe]::GetDlgItem($manager,532)) -match '资源分布|Usage') 'Resource distribution control is missing.'
+    Capture $manager 'task-manager-distribution-zh.png'
+    Invoke-TabCommand 552
+    Assert-Tasks ([TaskManagerTestProbe]::Caption([TaskManagerTestProbe]::GetDlgItem($manager,554)) -match 'MiB') 'Memory ranking did not use working sets.'
+    Invoke-TabCommand 554
+    Invoke-TabCommand 553
+    Assert-Tasks ([TaskManagerTestProbe]::Caption([TaskManagerTestProbe]::GetDlgItem($manager,554)) -match 'iB/s') 'I/O ranking did not display a rate.'
+    Click $manager 530
+    Start-Sleep -Milliseconds 100
+    Assert-Tasks ([TaskManagerTestProbe]::IsWindowVisible($list)) 'List view did not restore the process list.'
+    Click $manager 521
+    Start-Sleep -Milliseconds 100
+    Assert-Tasks (![TaskManagerTestProbe]::IsWindowVisible($list)) 'Performance page did not hide the process list.'
+    Assert-Tasks ([TaskManagerTestProbe]::Caption([TaskManagerTestProbe]::GetDlgItem($manager,527)) -match '磁盘|Disk') 'Performance metrics did not load.'
+    Assert-Tasks ([TaskManagerTestProbe]::Caption([TaskManagerTestProbe]::GetDlgItem($manager,529)) -match 'GPU') 'GPU metric control is missing.'
+    Capture $manager 'task-manager-performance-zh.png'
+    foreach ($id in 526..529) {
+        Invoke-TabCommand $id
+        Assert-Tasks ([TaskManagerTestProbe]::IsWindowVisible([TaskManagerTestProbe]::GetDlgItem($manager,524))) 'Performance summary is missing.'
+    }
+    Click $manager 522
+    Start-Sleep -Milliseconds 100
+    Assert-Tasks (![TaskManagerTestProbe]::IsWindowVisible($list)) 'History page did not hide the process list.'
+    Capture $manager 'task-manager-history-zh.png'
+    $script:grid=[TaskManagerTestProbe]::GetDlgItem($manager,536)
+    Invoke-TabCommand 533
+    Assert-Tasks ([TaskManagerTestProbe]::IsWindowVisible($grid) -and ![TaskManagerTestProbe]::IsWindowVisible($list)) 'Startup did not switch tables.'
+    Assert-Tasks (![TaskManagerTestProbe]::IsWindowEnabled([TaskManagerTestProbe]::GetDlgItem($manager,543))) 'Startup action requires a selection.'
+    Start-Sleep -Milliseconds 450
+    Capture $manager 'task-manager-startup-zh.png'
+    Set-ProcessFilter 'no-startup-7e63a1'
+    Assert-Tasks ((GridCount) -eq 0) 'Startup search failed.'
+    Invoke-TabCommand 534
+    Wait-DockTestState { (GridCount) -gt 0 } 'Services did not load or inherited the startup filter.'
+    Invoke-TabCommand 538
+    Assert-Tasks ((GridCount) -gt 0 -and (GridCell 3) -match '运行中|Running') 'Running filter is incorrect.'
+    [void][TaskManagerTestProbe]::Cell($grid,$process.Id,0,0,$true)
+    Assert-Tasks (![TaskManagerTestProbe]::IsWindowEnabled([TaskManagerTestProbe]::GetDlgItem($manager,544))) 'Running service can be started twice.'
+    Capture $manager 'task-manager-services-zh.png'
+    Invoke-TabCommand 539
+    Assert-Tasks ((GridCount) -gt 0 -and (GridCell 3) -match '已停止|Stopped') 'Stopped service filter failed.'
+    Invoke-TabCommand 537
+    Set-ProcessFilter 'RpcSs'
+    Assert-Tasks ((GridCount) -gt 0) 'Service name search failed.'
+    $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    $datagram=[Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
+    try {
+        $listener.Start()
+        $tcpPort=$listener.LocalEndpoint.Port
+        $udpPort=$datagram.Client.LocalEndPoint.Port
+        Invoke-TabCommand 535
+        Wait-DockTestState { (GridCount) -gt 0 } 'Port inventory did not load.'
+        Invoke-TabCommand 538
+        Invoke-TabCommand 541
+        Set-ProcessFilter "$tcpPort"
+        Assert-Tasks ((GridCount) -gt 0 -and (GridCell 1) -eq "$PID" -and (GridCell 3) -eq "127.0.0.1:$tcpPort") 'Wrong TCP port or owner.'
+        Assert-Tasks ((GridCell 5) -match '监听|Listening') 'Wrong TCP state.'
+        Invoke-TabCommand 542
+        Set-ProcessFilter "$udpPort"
+        Assert-Tasks ((GridCount) -gt 0 -and (GridCell 2) -eq 'UDP' -and (GridCell 3) -eq "127.0.0.1:$udpPort") 'UDP address or protocol is wrong.'
+        Assert-Tasks ((GridCell 1) -eq "$PID" -and (GridCell 4) -eq '—') 'Wrong UDP owner or remote address.'
+        Invoke-TabCommand 540
+        Set-ProcessFilter '127.0.0.1'
+        Capture $manager 'task-manager-ports-zh.png'
+        # Compact details replace the list. A cross-tab jump must reveal the owner, even after that view was open.
+        $normalBounds=[TaskManagerTestProbe+Rect]::new()
+        [void][TaskManagerTestProbe]::GetWindowRect($manager,[ref]$normalBounds)
+        $dpi=[TaskManagerTestProbe]::GetDpiForWindow($manager)
+        [void][TaskManagerTestProbe]::SetWindowPos($manager,[IntPtr]::Zero,0,0,[int](850*$dpi/96),[int](640*$dpi/96),6)
+        Invoke-TabCommand 520
+        Invoke-TabCommand 523
+        Assert-Tasks (![TaskManagerTestProbe]::IsWindowVisible($list)) 'Compact details did not replace the process list.'
+        Invoke-TabCommand 534
+        Invoke-TabCommand 535
+        Wait-DockTestState { (GridCount) -gt 0 } 'Rapid service/port switching did not load the port table.'
+        Invoke-TabCommand 541
+        Set-ProcessFilter "$tcpPort"
+        [void][TaskManagerTestProbe]::Cell($grid,$process.Id,0,0,$true)
+        Invoke-TabCommand 547
+        $position=[int][TaskManagerTestProbe]::SendMessage($list,0x100c,[IntPtr](-1),[IntPtr]2)
+        Assert-Tasks ([TaskManagerTestProbe]::IsWindowVisible($list) -and $position -ge 0 -and [TaskManagerTestProbe]::Cell($list,$process.Id,$position,1) -eq "$PID") 'Go to process failed to select the socket owner.'
+        [void][TaskManagerTestProbe]::SetWindowPos($manager,[IntPtr]::Zero,0,0,($normalBounds.Right-$normalBounds.Left),($normalBounds.Bottom-$normalBounds.Top),6)
+        Invoke-TabCommand 535
+        Wait-DockTestState { (GridCount) -gt 0 } 'Port filter was lost after navigating.'
+        Assert-Tasks ((GridCell 3) -eq "127.0.0.1:$tcpPort") 'Port search was not restored.'
+        Set-ProcessFilter ''
+        Invoke-TabCommand 540
+    } finally { $listener.Stop(); $datagram.Dispose() }
+    Click $manager 520
+    Start-Sleep -Milliseconds 100
+    Assert-Tasks ([TaskManagerTestProbe]::IsWindowVisible($list)) 'Process navigation did not restore the process list.'
     Click $manager 515
     Start-Sleep -Milliseconds 200
     Assert-Tasks ([TaskManagerTestProbe]::Caption([TaskManagerTestProbe]::GetDlgItem($manager,514)) -match '暂停|Pause') 'Refresh did not resume sampling.'
@@ -229,6 +334,16 @@ public class TaskManagerFixture {
     Click $panel 215
     Wait-DockTestState { [TaskManagerTestProbe]::Caption($manager) -eq 'Nuvio Task Manager' } 'Language change did not reach Task Manager.'
     Capture $manager 'task-manager-en.png'
+    $dpi=[TaskManagerTestProbe]::GetDpiForWindow($manager)
+    [void][TaskManagerTestProbe]::SetWindowPos($manager,[IntPtr]::Zero,0,0,[int](850*$dpi/96),[int](640*$dpi/96),6)
+    foreach ($id in 533..535) {
+        Invoke-TabCommand $id
+        Set-ProcessFilter ''
+        Start-Sleep -Milliseconds 450
+        Assert-Tasks ([TaskManagerTestProbe]::Caption([TaskManagerTestProbe]::GetDlgItem($manager,$id)) -match '^(Startup|Services|Ports)$') 'Navigation did not switch to English.'
+        Capture $manager "task-manager-$id-compact-en.png"
+    }
+    Invoke-TabCommand 520
     Click $panel 209
     Wait-DockTestState { [TaskManagerTestProbe]::Caption([TaskManagerTestProbe]::GetDlgItem($panel,426)) -eq 'Open Task Manager' } 'English settings labels are missing.'
     [void][TaskManagerTestProbe]::PostMessage($manager,0x10,[IntPtr]::Zero,[IntPtr]::Zero)

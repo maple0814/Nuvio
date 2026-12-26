@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Nuvio VERSION 0.3.6 LANGUAGES CXX RC)
+project(Nuvio VERSION 0.3.7 LANGUAGES CXX RC)
 
 if(DEFINED WINDOCK_CL_INCLUDE_PREFIX AND NOT WINDOCK_CL_INCLUDE_PREFIX STREQUAL "")
     set(CMAKE_CL_SHOWINCLUDES_PREFIX "${WINDOCK_CL_INCLUDE_PREFIX}")
@@ -32,13 +32,13 @@ configure_file(src/version.h.in generated/version.h @ONLY)
 
 add_library(dock_model STATIC src/dock_model.cpp)
 target_include_directories(dock_model PUBLIC src)
-add_library(dock_applications STATIC src/applications.cpp src/installed_apps.cpp src/profile_store.cpp src/quick_search_model.cpp src/app_catalog.cpp src/everything_provider.cpp src/process_monitor.cpp)
+add_library(dock_applications STATIC src/applications.cpp src/installed_apps.cpp src/profile_store.cpp src/quick_search_model.cpp src/app_catalog.cpp src/everything_provider.cpp src/process_monitor.cpp src/system_performance.cpp src/task_inventory.cpp)
 target_include_directories(dock_applications PUBLIC src)
 target_compile_definitions(dock_applications PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(dock_applications PUBLIC user32 ole32 shell32 advapi32 dwmapi propsys psapi)
+target_link_libraries(dock_applications PUBLIC user32 ole32 shell32 advapi32 dwmapi propsys psapi pdh iphlpapi ws2_32 powrprof dxgi)
 
 add_executable(Nuvio WIN32
-    src/main.cpp src/interaction.cpp src/app.cpp src/settings.cpp src/task_manager.cpp src/system_tray.cpp src/quick_search.cpp src/clipboard_history.cpp src/clipboard_image.cpp src/glass_ui.cpp src/renderer.cpp src/diagnostics.cpp src/updates.cpp
+    src/main.cpp src/interaction.cpp src/app.cpp src/settings.cpp src/task_manager.cpp src/task_manager_performance.cpp src/system_tray.cpp src/quick_search.cpp src/clipboard_history.cpp src/clipboard_image.cpp src/glass_ui.cpp src/renderer.cpp src/diagnostics.cpp src/updates.cpp
     src/resources.rc)
 target_include_directories(Nuvio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(WINDOCK_HAS_UPDATER)

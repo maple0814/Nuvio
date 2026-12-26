@@ -1,5 +1,6 @@
 #pragma once
 #include "applications.hpp"
+#include "system_performance.hpp"
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -13,6 +14,7 @@ struct ProcessIdentity {
 };
 struct ProcessReading {
     ProcessIdentity identity;
+    DWORD parentPid = 0;
     std::wstring name, path, title;
     HWND window = nullptr;
     DWORD threads = 0;
@@ -20,6 +22,7 @@ struct ProcessReading {
     std::optional<std::uint64_t> memory;
 };
 struct ProcessSnapshot {
+    SystemPerformance performance;
     std::vector<ProcessReading> processes;
     std::optional<double> cpu;
     std::uint64_t memoryUsed = 0, memoryTotal = 0;

@@ -218,7 +218,7 @@ function Assert-PanelLayout($panel, [string]$stage) {
     [void][WinDockSettingsProbe]::GetWindowRect($panel, [ref]$window)
     $scale = [WinDockSettingsProbe]::GetDpiForWindow($panel) / 96.0
     $captionHeight = 56
-    Assert ([Math]::Abs($client.Right / $scale - 752) -le 1 -and [Math]::Abs($client.Bottom / $scale - 520) -le 1) "$stage panel does not have the default 752 x 520 DIP layout."
+    Assert ([Math]::Abs($client.Right / $scale - 900) -le 1 -and [Math]::Abs($client.Bottom / $scale - 520) -le 1) "$stage panel does not have the default 900 x 520 DIP layout."
     $frame = (($window.Right - $window.Left) - $client.Right) / 2
     $frameTop = (($window.Bottom - $window.Top) - $client.Bottom) - $frame
     $close = [WinDockSettingsProbe]::GetDlgItem($panel, 2)
@@ -351,7 +351,7 @@ function Assert-SolidPanel($panel, [int]$mode) {
         [void][WinDockSettingsProbe]::GetClientRect($panel, [ref]$client)
         $side = ($image.Width - $client.Right) / 2
         $top = $image.Height - $client.Bottom - $side
-        foreach ($point in @(@(192,84),@(192,416),@(742,84),@(742,416),@(4,70),@(4,416))) {
+        foreach ($point in @(@(192,84),@(192,416),@(890,84),@(890,416),@(4,70),@(4,416))) {
             $x = [int]($side + $point[0] * $dpi / 96)
             $y = [int]($top + ($point[1] + 56) * $dpi / 96)
             $color = $image.GetPixel($x,$y).ToArgb() -band 0xffffff

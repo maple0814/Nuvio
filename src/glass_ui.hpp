@@ -21,6 +21,24 @@ public:
     Session& operator=(const Session&) = delete;
 };
 
+// Batch child-window changes. WM_SETREDRAW also changes WS_VISIBLE, so leave hidden
+// windows alone and restore keyboard focus only after the update has finished.
+class PageUpdate {
+public:
+    explicit PageUpdate(HWND window) : owner_(IsWindowVisible(window) ? window : nullptr) {
+        if (owner_) SendMessageW(owner_, WM_SETREDRAW, FALSE, 0);
+    }
+    ~PageUpdate() {
+        if (!owner_) return;
+        SendMessageW(owner_, WM_SETREDRAW, TRUE, 0);
+        RedrawWindow(owner_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    }
+    PageUpdate(const PageUpdate&) = delete;
+    PageUpdate& operator=(const PageUpdate&) = delete;
+private:
+    HWND owner_;
+};
+
 enum class Font { Body, Small, Title, Emphasis, Compact, Heading, Section, Detail, Result, StatusBar, Count };
 class LayeredSurface {
 public:
